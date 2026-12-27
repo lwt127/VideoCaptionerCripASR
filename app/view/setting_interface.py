@@ -26,6 +26,10 @@ from app.components.EditComboBoxSettingCard import EditComboBoxSettingCard
 from app.components.LineEditSettingCard import LineEditSettingCard
 from app.config import AUTHOR, FEEDBACK_URL, HELP_URL, RELEASE_URL, VERSION, YEAR
 from app.core.entities import LLMServiceEnum, TranscribeModelEnum, TranslatorServiceEnum
+from app.core.subtitle_processor.llm_client import (
+    GEMINI_DEFAULT_BASE,
+    GEMINI_DEFAULT_MODELS,
+)
 from app.core.utils.test_opanai import get_openai_models, test_openai
 from app.thread.version_manager_thread import VersionManager
 from app.components.MySettingCard import ComboBoxSettingCard as MyComboBoxSettingCard
@@ -348,8 +352,8 @@ class SettingInterface(ScrollArea):
                 "api_key_cfg": cfg.gemini_api_key,
                 "api_base_cfg": cfg.gemini_api_base,
                 "model_cfg": cfg.gemini_model,
-                "default_base": "https://generativelanguage.googleapis.com/v1beta/openai/",
-                "default_models": ["gemini-2.0-flash-exp"],
+                "default_base": GEMINI_DEFAULT_BASE,
+                "default_models": list(GEMINI_DEFAULT_MODELS),
             },
             LLMServiceEnum.CHATGLM: {
                 "prefix": "chatglm",
@@ -742,7 +746,12 @@ class SettingInterface(ScrollArea):
         self.checkLLMConnectionCard.button.setText(self.tr("正在检查..."))
 
         # 创建并启动线程
-        self.connection_thread = LLMConnectionThread(api_base, api_key, model)
+        self.connection_thread = LLMConnectionThread(
+            api_base,
+            api_key,
+            model,
+            is_gemini=(current_service == LLMServiceEnum.GEMINI),
+        )
         self.connection_thread.finished.connect(self.onConnectionCheckFinished)
         self.connection_thread.error.connect(self.onConnectionCheckError)
         self.connection_thread.start()
@@ -866,7 +875,13 @@ class LLMConnectionThread(QThread):
     error = pyqtSignal(str)
 
     def __init__(
-        self, api_base, api_key, model, is_copilot=False, is_antigravity=False
+        self,
+        api_base,
+        api_key,
+        model,
+        is_copilot=False,
+        is_antigravity=False,
+        is_gemini=False,
     ):
         super().__init__()
         self.api_base = api_base
@@ -874,6 +889,7 @@ class LLMConnectionThread(QThread):
         self.model = model
         self.is_copilot = is_copilot
         self.is_antigravity = is_antigravity
+        self.is_gemini = is_gemini
 
     def run(self):
         """检查 LLM 连接并获取模型列表"""
@@ -888,6 +904,14 @@ class LLMConnectionThread(QThread):
                 from app.core.subtitle_processor.llm_client import test_antigravity
 
                 is_success, message, models = test_antigravity(self.model, use_cache=False)
+                self.finished.emit(is_success, message, models)
+                return
+            if self.is_gemini:
+                from app.core.subtitle_processor.llm_client import test_gemini
+
+                is_success, message, models = test_gemini(
+                    self.api_base, self.api_key, self.model
+                )
                 self.finished.emit(is_success, message, models)
                 return
             is_success, message = test_openai(self.api_base, self.api_key, self.model)

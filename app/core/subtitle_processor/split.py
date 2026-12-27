@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import time
 import difflib
 from concurrent.futures import ThreadPoolExecutor
 from string import Template
@@ -182,8 +183,8 @@ class SubtitleSplitter:
         thread_num: int = 5,
         model: str = "gpt-4o-mini",
         temperature: float = 0.4,
-        timeout: int = 60,
-        retry_times: int = 1,
+        timeout: int = 120,
+        retry_times: int = 3,
         split_type: str = "semantic",
         max_word_count_cjk: int = MAX_WORD_COUNT_CJK,
         max_word_count_english: int = MAX_WORD_COUNT_ENGLISH,
@@ -396,13 +397,17 @@ class SubtitleSplitter:
         if not asr_data_part.segments:
             return []
         for i in range(self.retry_times):
+            if not self.is_running:
+                break
             try:
                 return self._process_by_llm(asr_data_part.segments)
             except Exception as e:
-                if i == self.retry_times - 1:
+                if i == self.retry_times - 1 or not self.is_running:
                     logger.warning(f"LLM处理失败，使用规则based方法进行分割: {str(e)}")
                     return self._process_by_rules(asr_data_part.segments)
+                sleep_s = min(1.5 * (2 ** i), 10.0)
                 logger.warning(f"分割重试 {i+1}/{self.retry_times}: {str(e)}")
+                time.sleep(sleep_s)
         return self._process_by_rules(asr_data_part.segments)  # 确保总是有返回值
 
     def _process_by_llm(self, segments: List[ASRDataSeg]) -> List[ASRDataSeg]:

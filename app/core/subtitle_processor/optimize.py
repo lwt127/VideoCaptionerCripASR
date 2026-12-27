@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Union
@@ -37,8 +38,8 @@ class SubtitleOptimizer:
         model: str = "gpt-4o-mini",
         custom_prompt: str = "",
         temperature: float = 0.7,
-        timeout: int = 60,
-        retry_times: int = 1,
+        timeout: int = 120,
+        retry_times: int = 3,
         update_callback: Optional[Callable] = None,
         llm_service: Optional[LLMServiceEnum] = None,
     ):
@@ -231,12 +232,15 @@ class SubtitleOptimizer:
                     "Batch API",
                 )
                 aligned_result = self._repair_subtitle(chunk, result)
-                self.cache_manager.set_llm_result(
-                    cache_key,
-                    json.dumps(aligned_result, ensure_ascii=False),
-                    self.model,
-                    **cache_params,
-                )
+                try:
+                    self.cache_manager.set_llm_result(
+                        cache_key,
+                        json.dumps(aligned_result, ensure_ascii=False),
+                        self.model,
+                        **cache_params,
+                    )
+                except Exception as cache_err:
+                    logger.warning(f"写入优化缓存失败: {cache_err}")
                 optimized_dict.update(aligned_result)
                 if self.update_callback:
                     self.update_callback(aligned_result)
@@ -250,12 +254,16 @@ class SubtitleOptimizer:
     def _safe_optimize_chunk(self, chunk: Dict[str, str]) -> Dict[str, str]:
         """安全的优化块，包含重试逻辑"""
         for i in range(self.retry_times):
+            if not self.is_running:
+                break
             try:
                 return self._optimize_chunk(chunk)
             except Exception as e:
-                if i == self.retry_times - 1:
+                if i == self.retry_times - 1 or not self.is_running:
                     raise
+                sleep_s = min(1.5 * (2 ** i), 10.0)
                 logger.warning(f"优化重试 {i+1}/{self.retry_times}: {str(e)}")
+                time.sleep(sleep_s)
         return chunk
 
     def _optimize_chunk(self, subtitle_chunk: Dict[str, str]) -> Dict[str, str]:
@@ -313,12 +321,15 @@ class SubtitleOptimizer:
         aligned_result = self._repair_subtitle(subtitle_chunk, result)
 
         # 保存到缓存
-        self.cache_manager.set_llm_result(
-            cache_key,
-            json.dumps(aligned_result, ensure_ascii=False),
-            self.model,
-            **cache_params,
-        )
+        try:
+            self.cache_manager.set_llm_result(
+                cache_key,
+                json.dumps(aligned_result, ensure_ascii=False),
+                self.model,
+                **cache_params,
+            )
+        except Exception as cache_err:
+            logger.warning(f"写入优化缓存失败: {cache_err}")
 
         if self.update_callback:
             self.update_callback(aligned_result)

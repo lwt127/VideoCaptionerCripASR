@@ -74,6 +74,26 @@ class SubtitleThread(QThread):
                 raise Exception(message)
             return self.task.subtitle_config
 
+        if self.task.subtitle_config.llm_service == LLMServiceEnum.GEMINI:
+            model = self.task.subtitle_config.llm_model
+            if not model or model.endswith(":batch"):
+                raise Exception(self.tr("Gemini API 不支持 :batch 模型"))
+            if not self.task.subtitle_config.api_key:
+                raise Exception(self.tr("Gemini API Key 未配置，请检查LLM配置"))
+            from app.core.subtitle_processor.llm_client import test_gemini
+
+            is_success, message, _ = test_gemini(
+                self.task.subtitle_config.base_url,
+                self.task.subtitle_config.api_key,
+                model,
+            )
+            if not is_success:
+                raise Exception(
+                    self.tr("（字幕断句或字幕修正需要大模型）\nGemini API 测试失败: ")
+                    + message
+                )
+            return self.task.subtitle_config
+
         public_base_url = "https://ddg.bkfeng.top/v1"
         if self.task.subtitle_config.base_url == public_base_url:
             # 检查是否可以使用服务
@@ -181,8 +201,8 @@ class SubtitleThread(QThread):
                     thread_num=subtitle_config.thread_num,
                     model=interactive_model,
                     temperature=0.3,
-                    timeout=60,
-                    retry_times=1,
+                    timeout=120,
+                    retry_times=3,
                     split_type=subtitle_config.split_type,
                     max_word_count_cjk=subtitle_config.max_word_count_cjk,
                     max_word_count_english=subtitle_config.max_word_count_english,

@@ -1,8 +1,10 @@
 import asyncio
 import atexit
 import json
+import logging
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,8 @@ from openai import OpenAI
 
 from app.config import CACHE_PATH
 from app.core.entities import LLMServiceEnum
+
+logger = logging.getLogger(__name__)
 
 
 class CopilotSDKBridge:
@@ -483,6 +487,210 @@ class AntigravityClientAdapter:
         self.chat = SimpleNamespace(completions=AntigravityChatCompletions())
 
 
+# ------------------- Gemini / Vertex AI API -------------------
+
+GEMINI_DEFAULT_BASE = "https://aiplatform.googleapis.com/v1/publishers/google"
+GEMINI_DEFAULT_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-4-hydrogen",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+]
+
+_gemini_local = threading.local()
+_GEMINI_MAX_CONCURRENCY = max(1, int(os.environ.get("GEMINI_MAX_CONCURRENCY", "16")))
+_gemini_semaphore = threading.BoundedSemaphore(_GEMINI_MAX_CONCURRENCY)
+_GEMINI_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _parse_gemini_model(model: str) -> tuple[str, Optional[str]]:
+    name = (model or "").strip()
+    if name.startswith("models/"):
+        name = name[len("models/") :]
+    lower = name.lower()
+    for suffix in ("-low", "-medium", "-high"):
+        if lower.endswith(suffix):
+            return name[: -len(suffix)], suffix[1:].upper()
+    return name, None
+
+
+class GeminiChatCompletions:
+    def __init__(self, base_url: str, api_key: str):
+        self.base_url = (base_url or GEMINI_DEFAULT_BASE).rstrip("/")
+        self.api_key = api_key
+
+    def _get_session(self):
+        import requests
+
+        s = getattr(_gemini_local, "session", None)
+        if s is None or getattr(_gemini_local, "api_key", None) != self.api_key:
+            s = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(
+                pool_connections=32, pool_maxsize=32, max_retries=0
+            )
+            s.mount("https://", adapter)
+            s.mount("http://", adapter)
+            s.headers.update(
+                {
+                    "x-goog-api-key": self.api_key,
+                    "Content-Type": "application/json",
+                }
+            )
+            _gemini_local.session = s
+            _gemini_local.api_key = self.api_key
+        return s
+
+    def create(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        timeout: float = 120,
+        response_format: Optional[dict[str, Any]] = None,
+        max_retries: int = 5,
+        **_: Any,
+    ) -> Any:
+        import requests
+
+        if model.endswith(":batch"):
+            raise ValueError(":batch 模型不支持 Gemini API")
+
+        resolved_model, thinking_level = _parse_gemini_model(model)
+        system_parts: list[str] = []
+        contents: list[dict[str, Any]] = []
+
+        for message in messages:
+            role = message.get("role", "user")
+            content = message.get("content", "")
+            if not isinstance(content, str):
+                content = json.dumps(content, ensure_ascii=False)
+            if role == "system":
+                if content:
+                    system_parts.append(content)
+            else:
+                g_role = "model" if role == "assistant" else "user"
+                contents.append({"role": g_role, "parts": [{"text": content}]})
+
+        if not contents:
+            contents = [{"role": "user", "parts": [{"text": ""}]}]
+
+        gen_cfg: dict[str, Any] = {}
+        if temperature is not None:
+            gen_cfg["temperature"] = temperature
+        if max_tokens is not None:
+            gen_cfg["maxOutputTokens"] = max_tokens
+        if isinstance(response_format, dict) and response_format.get("type") == "json_object":
+            gen_cfg["responseMimeType"] = "application/json"
+        if thinking_level:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+
+        body: dict[str, Any] = {
+            "contents": contents,
+            "safetySettings": [
+                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+            ],
+        }
+        if system_parts:
+            body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+        if gen_cfg:
+            body["generationConfig"] = gen_cfg
+
+        url = f"{self.base_url}/models/{resolved_model}:generateContent"
+        payload = json.dumps(body)
+
+        r = None
+        for attempt in range(max_retries + 1):
+            sleep_s: Optional[float] = None
+            try:
+                with _gemini_semaphore:
+                    r = self._get_session().post(url, data=payload, timeout=timeout)
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+                if attempt < max_retries:
+                    sleep_s = min(2.0 * (2 ** attempt) + random.uniform(0, 1.0), 30.0)
+                    logger.warning(
+                        f"Gemini API request failed ({type(exc).__name__}), retrying in {sleep_s:.1f}s "
+                        f"({attempt + 1}/{max_retries})"
+                    )
+                else:
+                    raise
+            else:
+                if r.status_code == 200:
+                    break
+                if r.status_code in _GEMINI_RETRYABLE_STATUS and attempt < max_retries:
+                    retry_after = r.headers.get("Retry-After") if getattr(r, "headers", None) else None
+                    if retry_after:
+                        try:
+                            sleep_s = min(max(0.0, float(retry_after)), 60.0)
+                        except ValueError:
+                            sleep_s = None
+                    if sleep_s is None:
+                        sleep_s = min(2.0 * (2 ** attempt) + random.uniform(0, 1.0), 30.0)
+                    logger.warning(
+                        f"Gemini API HTTP {r.status_code}, retrying in {sleep_s:.1f}s "
+                        f"({attempt + 1}/{max_retries})"
+                    )
+                else:
+                    raise RuntimeError(f"Gemini API HTTP {r.status_code}: {r.text[:400]}")
+
+            if sleep_s is not None:
+                time.sleep(sleep_s)
+
+        assert r is not None
+        data = r.json()
+        if "error" in data:
+            raise RuntimeError(f"Gemini API error: {data['error']}")
+        cands = data.get("candidates") or []
+        if not cands:
+            raise RuntimeError(
+                f"Gemini API returned no candidates: {data.get('promptFeedback')}"
+            )
+        parts = (cands[0].get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=text))]
+        )
+
+
+class GeminiClientAdapter:
+    def __init__(self, base_url: str, api_key: str):
+        self.chat = SimpleNamespace(
+            completions=GeminiChatCompletions(base_url, api_key)
+        )
+
+
+def test_gemini(
+    base_url: str, api_key: str, model: str
+) -> tuple[bool, str, list[str]]:
+    if not api_key:
+        return False, "请先填写 Gemini API Key", list(GEMINI_DEFAULT_MODELS)
+    try:
+        client = create_llm_client(
+            LLMServiceEnum.GEMINI, base_url or GEMINI_DEFAULT_BASE, api_key
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": "You are a helpful assistant."},
+                {"role": "user", "content": "Hello!"},
+            ],
+            max_tokens=512,
+            timeout=30,
+            max_retries=0,
+        )
+        return True, str(resp.choices[0].message.content), list(GEMINI_DEFAULT_MODELS)
+    except Exception as exc:
+        return False, str(exc), list(GEMINI_DEFAULT_MODELS)
+
+
 def create_llm_client(
     llm_service: Optional[LLMServiceEnum],
     base_url: Optional[str] = None,
@@ -492,6 +700,13 @@ def create_llm_client(
         return CopilotClientAdapter()
     if llm_service == LLMServiceEnum.ANTIGRAVITY:
         return AntigravityClientAdapter()
+    if llm_service == LLMServiceEnum.GEMINI:
+        if not api_key:
+            raise ValueError("Gemini API Key 必须设置")
+        normalized_base = (base_url or GEMINI_DEFAULT_BASE).rstrip("/")
+        if normalized_base.endswith("/openai"):
+            return OpenAI(base_url=base_url, api_key=api_key)
+        return GeminiClientAdapter(normalized_base, api_key)
     if not (base_url and api_key):
         raise ValueError("环境变量 OPENAI_BASE_URL 和 OPENAI_API_KEY 必须设置")
     return OpenAI(base_url=base_url, api_key=api_key)

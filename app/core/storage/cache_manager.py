@@ -71,13 +71,16 @@ class CacheManager(BaseManager):
         """清理过期缓存"""
         cleanup_date = datetime.utcnow() - CACHE_CONFIG["max_age"]
         try:
-            with self.db_manager.get_session() as session:
-                for model in [TranslationCache, LLMCache]:
-                    session.query(model).filter(
-                        model.created_at < cleanup_date
-                    ).delete()
-                session.commit()
-                self.logger.info("Cleaned up old cache entries")
+            def _write():
+                with self.db_manager.get_session() as session:
+                    for model in [TranslationCache, LLMCache]:
+                        session.query(model).filter(
+                            model.created_at < cleanup_date
+                        ).delete()
+                    session.commit()
+                    self.logger.info("Cleaned up old cache entries")
+
+            self.db_manager.execute_write_with_retry(_write)
         except Exception as e:
             self._handle_db_error("cleanup_old_cache", e)
 
@@ -112,17 +115,20 @@ class CacheManager(BaseManager):
 
         hash_key = self._generate_hash(text, params)
         try:
-            with self.db_manager.get_session() as session:
-                translation = TranslationCache(
-                    source_text=text,
-                    translated_text=translated_text,
-                    translator_type=translator_type,
-                    params=params,
-                    content_hash=hash_key,
-                )
-                session.add(translation)
-                session.commit()
-                # self.logger.info(f"Cached translation for {translator_type}")
+            def _write():
+                with self.db_manager.get_session() as session:
+                    translation = TranslationCache(
+                        source_text=text,
+                        translated_text=translated_text,
+                        translator_type=translator_type,
+                        params=params,
+                        content_hash=hash_key,
+                    )
+                    session.add(translation)
+                    session.commit()
+                    # self.logger.info(f"Cached translation for {translator_type}")
+
+            self.db_manager.execute_write_with_retry(_write)
         except Exception as e:
             self.logger.error(f"Error setting translation cache: {str(e)}")
             raise
@@ -152,17 +158,20 @@ class CacheManager(BaseManager):
 
         hash_key = self._generate_hash(prompt, params)
         try:
-            with self.db_manager.get_session() as session:
-                llm_result = LLMCache(
-                    prompt=prompt,
-                    result=result,
-                    model_name=model_name,
-                    params=params,
-                    content_hash=hash_key,
-                )
-                session.add(llm_result)
-                session.commit()
-                # self.logger.info(f"Cached LLM result for {model_name}")
+            def _write():
+                with self.db_manager.get_session() as session:
+                    llm_result = LLMCache(
+                        prompt=prompt,
+                        result=result,
+                        model_name=model_name,
+                        params=params,
+                        content_hash=hash_key,
+                    )
+                    session.add(llm_result)
+                    session.commit()
+                    # self.logger.info(f"Cached LLM result for {model_name}")
+
+            self.db_manager.execute_write_with_retry(_write)
         except Exception as e:
             self.logger.error(f"Error setting LLM cache: {str(e)}")
             raise
@@ -178,37 +187,40 @@ class CacheManager(BaseManager):
             raise ValueError("Token count cannot be negative")
 
         try:
-            with self.db_manager.get_session() as session:
-                stats = (
-                    session.query(UsageStatistics)
-                    .filter_by(operation_type=operation_type, service_name=service_name)
-                    .first()
-                )
-
-                if not stats:
-                    stats = UsageStatistics(
-                        operation_type=operation_type,
-                        service_name=service_name,
-                        call_count=0,
-                        token_count=0,
+            def _write():
+                with self.db_manager.get_session() as session:
+                    stats = (
+                        session.query(UsageStatistics)
+                        .filter_by(operation_type=operation_type, service_name=service_name)
+                        .first()
                     )
-                    session.add(stats)
-                    session.flush()
 
-                session.query(UsageStatistics).filter_by(
-                    operation_type=operation_type, service_name=service_name
-                ).update(
-                    {
-                        "call_count": UsageStatistics.call_count + 1,
-                        "token_count": UsageStatistics.token_count + token_count,
-                        "last_updated": datetime.utcnow(),
-                    }
-                )
+                    if not stats:
+                        stats = UsageStatistics(
+                            operation_type=operation_type,
+                            service_name=service_name,
+                            call_count=0,
+                            token_count=0,
+                        )
+                        session.add(stats)
+                        session.flush()
 
-                session.commit()
-                self.logger.info(
-                    f"Updated usage stats for {operation_type}:{service_name}"
-                )
+                    session.query(UsageStatistics).filter_by(
+                        operation_type=operation_type, service_name=service_name
+                    ).update(
+                        {
+                            "call_count": UsageStatistics.call_count + 1,
+                            "token_count": UsageStatistics.token_count + token_count,
+                            "last_updated": datetime.utcnow(),
+                        }
+                    )
+
+                    session.commit()
+                    self.logger.info(
+                        f"Updated usage stats for {operation_type}:{service_name}"
+                    )
+
+            self.db_manager.execute_write_with_retry(_write)
         except Exception as e:
             self.logger.error(f"Error updating usage stats: {str(e)}")
             raise
@@ -262,27 +274,30 @@ class CacheManager(BaseManager):
             raise ValueError("CRC32 hex, ASR type and result data cannot be empty")
 
         try:
-            with self.db_manager.get_session() as session:
-                # 检查是否已存在相同的缓存
-                existing_cache = (
-                    session.query(ASRCache)
-                    .filter_by(crc32_hex=crc32_hex, asr_type=asr_type)
-                    .first()
-                )
-                if existing_cache:
-                    session.query(ASRCache).filter_by(
-                        crc32_hex=crc32_hex, asr_type=asr_type
-                    ).update(
-                        {"result_data": result_data, "updated_at": datetime.utcnow()}
+            def _write():
+                with self.db_manager.get_session() as session:
+                    # 检查是否已存在相同的缓存
+                    existing_cache = (
+                        session.query(ASRCache)
+                        .filter_by(crc32_hex=crc32_hex, asr_type=asr_type)
+                        .first()
                     )
-                else:
-                    asr_cache = ASRCache(
-                        crc32_hex=crc32_hex, asr_type=asr_type, result_data=result_data
-                    )
-                    session.add(asr_cache)
+                    if existing_cache:
+                        session.query(ASRCache).filter_by(
+                            crc32_hex=crc32_hex, asr_type=asr_type
+                        ).update(
+                            {"result_data": result_data, "updated_at": datetime.utcnow()}
+                        )
+                    else:
+                        asr_cache = ASRCache(
+                            crc32_hex=crc32_hex, asr_type=asr_type, result_data=result_data
+                        )
+                        session.add(asr_cache)
 
-                session.commit()
-                self.logger.info(f"Cached ASR result for {asr_type}")
+                    session.commit()
+                    self.logger.info(f"Cached ASR result for {asr_type}")
+
+            self.db_manager.execute_write_with_retry(_write)
         except Exception as e:
             self.logger.error(f"Error setting ASR cache: {str(e)}")
             raise

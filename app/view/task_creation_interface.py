@@ -305,19 +305,6 @@ class TaskCreationInterface(QWidget):
         self.finished.emit(file_path)
 
     def _process_url(self, url):
-        # 检测 cookies.txt 文件
-        cookiefile_path = APPDATA_PATH / "cookies.txt"
-        if not cookiefile_path.exists():
-            InfoBar.warning(
-                self.tr("警告"),
-                self.tr(
-                    "YouTube 可能要求登录验证。请将已登录浏览器导出的 Netscape 格式 cookies "
-                    "保存为 AppData/cookies.txt 后再下载。"
-                ),
-                duration=5000,
-                parent=self,
-            )
-
         # 创建视频下载线程
         self.video_download_thread = VideoDownloadThread(url, cfg.work_dir.value)
         self.video_download_thread.finished.connect(self.on_video_download_finished)

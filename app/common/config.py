@@ -115,12 +115,12 @@ class Config(QConfig):
         "LLM", "LmStudio_API_Base", "http://localhost:1234/v1"
     )
 
-    gemini_model = ConfigItem("LLM", "Gemini_Model", "gemini-pro")
+    gemini_model = ConfigItem("LLM", "Gemini_Model", "gemini-3.5-flash")
     gemini_api_key = ConfigItem("LLM", "Gemini_API_Key", "")
     gemini_api_base = ConfigItem(
         "LLM",
         "Gemini_API_Base",
-        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "https://aiplatform.googleapis.com/v1/publishers/google",
     )
 
     chatglm_model = ConfigItem("LLM", "ChatGLM_Model", "glm-4")

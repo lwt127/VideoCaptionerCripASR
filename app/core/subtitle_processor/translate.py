@@ -16,6 +16,7 @@ import signal
 import requests
 import re
 import html
+import random
 import time
 from urllib.parse import quote
 
@@ -62,8 +63,8 @@ class BaseTranslator(ABC):
         thread_num: int = 10,
         batch_num: int = 20,
         target_language: str = "Chinese",
-        retry_times: int = 1,
-        timeout: int = 60,
+        retry_times: int = 3,
+        timeout: int = 120,
         update_callback: Optional[Callable] = None,
         custom_prompt: Optional[str] = None,
     ):
@@ -123,14 +124,14 @@ class BaseTranslator(ABC):
 
     def _parallel_translate(self, chunks: List[Dict[str, str]]) -> Dict[str, str]:
         """并行翻译所有块"""
-        futures = []
+        future_chunks: Dict[Any, Dict[str, str]] = {}
         translated_dict = {}
 
         for chunk in chunks:
             future = self.executor.submit(self._safe_translate_chunk, chunk)
-            futures.append(future)
+            future_chunks[future] = chunk
 
-        for future in as_completed(futures):
+        for future in as_completed(future_chunks):
             if not self.is_running:
                 logger.info("翻译器已停止运行，退出翻译")
                 break
@@ -140,7 +141,7 @@ class BaseTranslator(ABC):
             except Exception as e:
                 logger.error(f"翻译块失败：{str(e)}")
                 # 对于失败的块，保留原文
-                for k, v in chunk.items():
+                for k, v in future_chunks[future].items():
                     translated_dict[k] = f"{v}||ERROR"
 
         return translated_dict
@@ -148,15 +149,20 @@ class BaseTranslator(ABC):
     def _safe_translate_chunk(self, chunk: Dict[str, str]) -> Dict[str, str]:
         """安全的翻译块，包含重试逻辑"""
         for i in range(self.retry_times):
+            if not self.is_running:
+                break
             try:
                 result = self._translate_chunk(chunk)
                 if self.update_callback:
                     self.update_callback(result)
                 return result
             except Exception as e:
-                if i == self.retry_times - 1:
+                if i == self.retry_times - 1 or not self.is_running:
                     raise
+                sleep_s = min(1.5 * (2 ** i), 10.0)
                 logger.warning(f"翻译重试 {i+1}/{self.retry_times}: {str(e)}")
+                time.sleep(sleep_s)
+        raise RuntimeError("翻译器已停止运行")
 
     @staticmethod
     def _create_segments(
@@ -206,8 +212,8 @@ class OpenAITranslator(BaseTranslator):
         custom_prompt: str = "",
         is_reflect: bool = False,
         temperature: float = 0.7,
-        timeout: int = 60,
-        retry_times: int = 1,
+        timeout: int = 120,
+        retry_times: int = 3,
         update_callback: Optional[Callable] = None,
         llm_service: Optional[LLMServiceEnum] = None,
     ):
@@ -377,23 +383,46 @@ class OpenAITranslator(BaseTranslator):
             if cache_result:
                 result = json.loads(cache_result)
             else:
-                # 调用API翻译
-                response = self._call_api(
-                    prompt, json.dumps(subtitle_chunk, ensure_ascii=False)
-                )
-                # 解析结果
-                result = json_repair.loads(response.choices[0].message.content)
-                # 检查翻译结果数量是否匹配
-                if len(result) != len(subtitle_chunk):
-                    logger.warning(f"翻译结果数量不匹配，将使用单条翻译模式重试")
-                    return self._translate_chunk_single(subtitle_chunk)
-                # 保存到缓存
-                self.cache_manager.set_llm_result(
-                    cache_key,
-                    json.dumps(result, ensure_ascii=False),
-                    self.model,
-                    **cache_params,
-                )
+                batch_attempts = 2
+                last_batch_error: Optional[Exception] = None
+                for attempt in range(batch_attempts):
+                    if not self.is_running:
+                        raise RuntimeError("翻译器已停止运行")
+                    try:
+                        # 调用API翻译
+                        response = self._call_api(
+                            prompt, json.dumps(subtitle_chunk, ensure_ascii=False)
+                        )
+                        # 解析结果
+                        parsed = json_repair.loads(response.choices[0].message.content)
+                        # 检查翻译结果数量是否匹配
+                        if not isinstance(parsed, dict) or len(parsed) != len(subtitle_chunk):
+                            logger.warning(f"翻译结果数量不匹配，将使用单条翻译模式重试")
+                            return self._translate_chunk_single(subtitle_chunk)
+                        result = parsed
+                        last_batch_error = None
+                        break
+                    except Exception as batch_err:
+                        last_batch_error = batch_err
+                        if attempt < batch_attempts - 1 and self.is_running:
+                            sleep_s = 2.0 * (attempt + 1)
+                            logger.warning(
+                                f"翻译块调用失败，{sleep_s:.1f}s 后重试 ({attempt + 1}/{batch_attempts}): {batch_err}"
+                            )
+                            time.sleep(sleep_s)
+                if last_batch_error is not None:
+                    raise last_batch_error
+
+                # 保存到缓存（缓存写入失败不应丢弃已完成的翻译结果）
+                try:
+                    self.cache_manager.set_llm_result(
+                        cache_key,
+                        json.dumps(result, ensure_ascii=False),
+                        self.model,
+                        **cache_params,
+                    )
+                except Exception as cache_err:
+                    logger.warning(f"写入翻译缓存失败: {cache_err}")
 
             if self.is_reflect:
                 result = {k: f"{v['revised_translation']}" for k, v in result.items()}
@@ -415,43 +444,65 @@ class OpenAITranslator(BaseTranslator):
             target_language=self.target_language
         )
         prompt_hash = hashlib.md5(single_prompt.encode()).hexdigest()
+        max_attempts = max(self.retry_times, 3)
         for idx, text in subtitle_chunk.items():
-            try:
-                # 检查缓存
-                cache_params = {
-                    "target_language": self.target_language,
-                    "is_reflect": self.is_reflect,
-                    "temperature": self.temperature,
-                    "prompt_hash": prompt_hash,
-                }
-                cache_result = self.cache_manager.get_llm_result(
-                    f"{text}", self.model, **cache_params
-                )
+            if not self.is_running:
+                break
+            cache_params = {
+                "target_language": self.target_language,
+                "is_reflect": self.is_reflect,
+                "temperature": self.temperature,
+                "prompt_hash": prompt_hash,
+            }
+            cache_result = self.cache_manager.get_llm_result(
+                f"{text}", self.model, **cache_params
+            )
+            if cache_result:
+                result[idx] = cache_result
+                continue
 
-                if cache_result:
-                    result[idx] = cache_result
-                    continue
+            translated_text: Optional[str] = None
+            last_err: Optional[Exception] = None
+            for attempt in range(max_attempts):
+                if not self.is_running:
+                    break
+                try:
+                    response = self._call_api(single_prompt, text)
+                    candidate = response.choices[0].message.content.strip()
 
-                response = self._call_api(single_prompt, text)
-                translated_text = response.choices[0].message.content.strip()
+                    # 删除 DeepSeek-R1 等推理模型的思考过程 #300
+                    candidate = re.sub(
+                        r"<think>.*?</think>", "", candidate, flags=re.DOTALL
+                    )
+                    translated_text = candidate.strip()
+                    last_err = None
+                    break
+                except Exception as e:
+                    last_err = e
+                    if attempt < max_attempts - 1 and self.is_running:
+                        sleep_s = min(
+                            2.0 * (2 ** attempt) + random.uniform(0, 0.5), 20.0
+                        )
+                        logger.warning(
+                            f"单条翻译重试 {idx} ({attempt + 1}/{max_attempts}), "
+                            f"{sleep_s:.1f}s 后重试: {str(e)}"
+                        )
+                        time.sleep(sleep_s)
 
-                # 删除 DeepSeek-R1 等推理模型的思考过程 #300
-                translated_text = re.sub(
-                    r"<think>.*?</think>", "", translated_text, flags=re.DOTALL
-                )
-                translated_text = translated_text.strip()
-
-                # 保存到缓存
-                self.cache_manager.set_llm_result(
-                    f"{text}",
-                    translated_text,
-                    self.model,
-                    **cache_params,
-                )
-
+            if translated_text is not None:
                 result[idx] = translated_text
-            except Exception as e:
-                logger.error(f"单条翻译失败 {idx}: {str(e)}")
+                # 保存到缓存（缓存写入失败不应丢弃已完成的翻译结果）
+                try:
+                    self.cache_manager.set_llm_result(
+                        f"{text}",
+                        translated_text,
+                        self.model,
+                        **cache_params,
+                    )
+                except Exception as cache_err:
+                    logger.warning(f"写入单条翻译缓存失败 {idx}: {cache_err}")
+            else:
+                logger.error(f"单条翻译失败 {idx}: {str(last_err)}")
                 result[idx] = "ERROR"  # 如果翻译失败，返回错误标记
 
         return result
@@ -911,10 +962,13 @@ class SakanaTranslator(BaseTranslator):
                     variant=self.variant,
                 )
 
-                self.cache_manager.set_translation(
-                    text, translated_text, TranslatorType.SAKANA.value, **cache_params
-                )
                 result[idx] = translated_text
+                try:
+                    self.cache_manager.set_translation(
+                        text, translated_text, TranslatorType.SAKANA.value, **cache_params
+                    )
+                except Exception as cache_err:
+                    logger.warning(f"写入Sakana翻译缓存失败 {idx}: {cache_err}")
             except SakanaTranslateError as e:
                 logger.error(f"Sakana翻译失败 {idx}: {str(e)}")
                 result[idx] = "ERROR"

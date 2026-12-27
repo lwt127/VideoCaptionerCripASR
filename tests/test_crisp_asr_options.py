@@ -78,6 +78,39 @@ class AlignmentTests(unittest.TestCase):
                 self.assertEqual(download.call_args.kwargs["flavor"], "cpu")
                 self.assertEqual(asr.crisp_asr_path.parent.name, "cpu")
 
+    def test_need_word_time_stamp_alone_does_not_force_strict_word_cli_flags(self):
+        with tempfile.TemporaryDirectory() as temp:
+            wav = Path(temp) / "test.wav"
+            wav.touch()
+            asr = CrispASR(
+                str(wav),
+                language="zh",
+                alignment_mode="fallback",
+                aligner="wav2vec2-aligner-zh",
+                need_word_time_stamp=True,
+                word_timestamps=False,
+            )
+            cmd = asr._build_command(wav, wav.with_suffix(""))
+            self.assertIn("--aligner-model", cmd)
+            self.assertNotIn("--require-word-timestamps", cmd)
+            self.assertNotIn("--max-len", cmd)
+
+    def test_recover_srt_from_stdout_on_partial_aligner_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            wav = Path(temp) / "test.wav"
+            wav.touch()
+            asr = CrispASR(str(wav), language="zh", word_timestamps=True)
+            lines = [
+                "crispasr[aligner]: non-monotonic/out-of-range slice result at 100..100 cs (clip 100..300); keeping ASR timestamps\n",
+                "[00:00:00.120 --> 00:00:00.140]  很\n",
+                "[00:00:00.420 --> 00:00:00.440]  久\n",
+                "[00:00:01.000 --> 00:00:03.000]  测试句子\n",
+            ]
+            srt = asr._recover_srt_from_stdout(lines)
+            self.assertIsNotNone(srt)
+            self.assertIn("很", srt)
+            self.assertIn("测", srt)
+
 
 class CatalogTests(unittest.TestCase):
     def test_catalog_models_exist_in_registry(self):

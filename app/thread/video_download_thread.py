@@ -7,7 +7,6 @@ import requests
 import yt_dlp
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from app.config import APPDATA_PATH
 from app.core.entities import VideoInfo
 from app.core.utils.logger import setup_logger
 
@@ -35,26 +34,8 @@ class VideoDownloadThread(QThread):
             )
             self.finished.emit(video_file_path)
         except Exception as e:
-            error_message = self._format_download_error(e)
-            logger.exception("下载视频失败: %s", error_message)
-            self.error.emit(error_message)
-
-    def _format_download_error(self, error: Exception) -> str:
-        """Turn common YouTube authentication failures into an actionable message."""
-        error_text = str(error)
-        if (
-            "Sign in to confirm" in error_text
-            or "Use --cookies-from-browser" in error_text
-            or "The page needs to be reloaded" in error_text
-        ):
-            cookiefile_path = APPDATA_PATH / "cookies.txt"
-            return (
-                "YouTube 登录验证已过期或未通过反机器人检查。请在浏览器中重新打开并刷新视频页面，"
-                f"然后重新导出 Netscape 格式 cookies，覆盖保存为 "
-                f"{cookiefile_path}，然后重试。"
-                "导出和下载必须使用同一个网络连接；不要直接复制浏览器数据库文件。"
-            )
-        return error_text
+            logger.exception("下载视频失败: %s", str(e))
+            self.error.emit(str(e))
 
     def progress_hook(self, d):
         """下载进度回调函数"""
@@ -212,12 +193,6 @@ class VideoDownloadThread(QThread):
             "writethumbnail": need_thumbnail,  # 下载缩略图
             "thumbnail_format": "jpg",  # 指定缩略图的格式
         }
-
-        # 检查 cookies 文件
-        cookiefile_path = APPDATA_PATH / "cookies.txt"
-        if cookiefile_path.exists():
-            logger.info(f"使用cookiefile: {cookiefile_path}")
-            initial_ydl_opts["cookiefile"] = str(cookiefile_path)
 
         with yt_dlp.YoutubeDL(initial_ydl_opts) as ydl:
             # 提取视频信息（不下载）
