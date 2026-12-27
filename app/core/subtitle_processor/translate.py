@@ -53,6 +53,7 @@ class TranslatorType(Enum):
     BING = "bing"
     DEEPLX = "deeplx"
     SAKANA = "sakana"
+    CRISP_ASR = "crisp_asr"
 
 
 class BaseTranslator(ABC):
@@ -978,6 +979,422 @@ class SakanaTranslator(BaseTranslator):
         return result
 
 
+class CrispASRTranslator(BaseTranslator):
+    """CrispASR 内置本地文本翻译器（支持 Hy-MT2、Index-Translate、M2M100、MADLAD、Marian）。"""
+
+    LLM_TRANSLATE_MODELS = frozenset({"hy-mt2", "index-translate"})
+
+    LANG_CODE_MAP = {
+        "简体中文": "zh",
+        "繁体中文": "zh-TW",
+        "中文": "zh",
+        "粤语": "yue",
+        "Cantonese": "yue",
+        "英语": "en",
+        "English": "en",
+        "日本語": "ja",
+        "日语": "ja",
+        "Japanese": "ja",
+        "韩语": "ko",
+        "Korean": "ko",
+        "法语": "fr",
+        "French": "fr",
+        "德语": "de",
+        "German": "de",
+        "西班牙语": "es",
+        "Spanish": "es",
+        "俄语": "ru",
+        "Russian": "ru",
+        "葡萄牙语": "pt",
+        "Portuguese": "pt",
+        "意大利语": "it",
+        "Italian": "it",
+        "阿拉伯语": "ar",
+        "Arabic": "ar",
+        "土耳其语": "tr",
+        "Turkish": "tr",
+        "越南语": "vi",
+        "Vietnamese": "vi",
+        "泰语": "th",
+        "Thai": "th",
+        "印尼语": "id",
+        "Indonesian": "id",
+        "荷兰语": "nl",
+        "Dutch": "nl",
+        "波兰语": "pl",
+        "Polish": "pl",
+        "自动检测": "auto",
+    }
+
+    LANG_NAME_EN = {
+        "zh": "Simplified Chinese",
+        "zh-TW": "Traditional Chinese",
+        "yue": "Cantonese",
+        "en": "English",
+        "ja": "Japanese",
+        "ko": "Korean",
+        "fr": "French",
+        "de": "German",
+        "es": "Spanish",
+        "ru": "Russian",
+        "pt": "Portuguese",
+        "it": "Italian",
+        "ar": "Arabic",
+        "tr": "Turkish",
+        "vi": "Vietnamese",
+        "th": "Thai",
+        "id": "Indonesian",
+        "nl": "Dutch",
+        "pl": "Polish",
+    }
+
+    LANG_NAME_ZH = {
+        "zh": "简体中文",
+        "zh-TW": "繁体中文",
+        "yue": "粤语",
+        "en": "英语",
+        "ja": "日语",
+        "ko": "韩语",
+        "fr": "法语",
+        "de": "德语",
+        "es": "西班牙语",
+        "ru": "俄语",
+        "pt": "葡萄牙语",
+        "it": "意大利语",
+        "ar": "阿拉伯语",
+        "tr": "土耳其语",
+        "vi": "越南语",
+        "th": "泰语",
+        "id": "印尼语",
+        "nl": "荷兰语",
+        "pl": "波兰语",
+    }
+
+    def __init__(
+        self,
+        thread_num: int = 1,
+        batch_num: int = 1,
+        target_language: str = "简体中文",
+        source_language: Optional[str] = "ja",
+        model: str = "hy-mt2",
+        engine_flavor: str = "auto",
+        use_gpu: bool = True,
+        timeout: int = 120,
+        update_callback: Optional[Callable] = None,
+    ):
+        super().__init__(
+            thread_num=1,
+            batch_num=1,
+            target_language=target_language,
+            timeout=timeout,
+            update_callback=update_callback,
+        )
+        self.model = model or "hy-mt2"
+        self.source_language = source_language or "auto"
+        self.engine_flavor = engine_flavor or "auto"
+        self.use_gpu = bool(use_gpu) and self.engine_flavor not in ("cpu", "cpu-legacy")
+        self._server_proc = None
+        self._server_url: Optional[str] = None
+        self._crisp_exe: Optional[str] = None
+
+    def _lang_code(self, language: Optional[str], fallback: str = "en") -> str:
+        from app.core.entities import LANGUAGES
+
+        if not language:
+            return fallback
+        if language in self.LANG_CODE_MAP:
+            return self.LANG_CODE_MAP[language]
+        if language in LANGUAGES:
+            return LANGUAGES[language]
+        low = str(language).strip().lower()
+        if low in self.LANG_NAME_EN or low == "auto":
+            return low
+        return language
+
+    def _resolve_crisp_exe(self) -> str:
+        if self._crisp_exe:
+            return self._crisp_exe
+        from app.core.bk_asr.crisp_asr import CRISP_ASR_BIN, cuda_available
+        from app.thread.crisp_asr_download_thread import (
+            download_crisp_asr_engine_sync,
+            validate_engine,
+        )
+
+        flavor = self.engine_flavor
+        if not self.use_gpu:
+            flavor = "cpu-legacy" if flavor == "cpu-legacy" else "cpu"
+        elif flavor == "auto":
+            flavor = "cuda" if cuda_available() else "cpu"
+
+        if self.engine_flavor == "auto" and CRISP_ASR_BIN.is_file():
+            try:
+                validate_engine(CRISP_ASR_BIN, flavor)
+                self._crisp_exe = str(CRISP_ASR_BIN)
+                return self._crisp_exe
+            except Exception:
+                pass
+        target_dir = CRISP_ASR_BIN.parent / flavor
+        self._crisp_exe = download_crisp_asr_engine_sync(
+            target_dir, prefer_gpu=self.use_gpu, force=False, flavor=flavor
+        )
+        return self._crisp_exe
+
+    @staticmethod
+    def _pick_free_port() -> int:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def _resolve_llm_gguf_path(self, exe: str) -> str:
+        import subprocess
+        import urllib.request
+
+        proc = subprocess.run(
+            [exe, "--backend", self.model, "-m", "auto", "--dry-run-resolve"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        path_m = re.search(r"^\s*path:\s*(.+)$", out, re.MULTILINE)
+        url_m = re.search(r"^\s*url:\s*(https://\S+)$", out, re.MULTILINE)
+        if not path_m:
+            raise RuntimeError(f"无法解析 CrispASR 翻译模型路径 ({self.model}): {out[-300:]}")
+        gguf_path = Path(path_m.group(1).strip())
+        if not gguf_path.is_file():
+            if not url_m:
+                raise RuntimeError(f"缺少本地翻译模型且无下载地址: {gguf_path}")
+            gguf_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = gguf_path.with_suffix(gguf_path.suffix + ".part")
+            logger.info("正在下载 CrispASR 本地翻译模型 %s -> %s", url_m.group(1), gguf_path)
+            urllib.request.urlretrieve(url_m.group(1), tmp_path)
+            tmp_path.replace(gguf_path)
+        return str(gguf_path)
+
+    def _build_server_command(self, exe: str, port: int) -> list[str]:
+        if self.model in self.LLM_TRANSLATE_MODELS:
+            gguf_path = self._resolve_llm_gguf_path(exe)
+            return [
+                exe,
+                "--server",
+                "--chat-model",
+                gguf_path,
+                "--chat-gpu-layers",
+                "-1" if self.use_gpu else "0",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--no-warmup",
+            ]
+        cmd = [
+            exe,
+            "--server",
+            "--backend",
+            self.model,
+            "-m",
+            "auto",
+            "--auto-download",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-warmup",
+        ]
+        if not self.use_gpu:
+            cmd.append("--no-gpu")
+        return cmd
+
+    def _ensure_server(self) -> str:
+        if self._server_url and self._server_proc and self._server_proc.poll() is None:
+            return self._server_url
+        import subprocess
+
+        exe = self._resolve_crisp_exe()
+        port = self._pick_free_port()
+        cmd = self._build_server_command(exe, port)
+        logger.info("启动 CrispASR 本地翻译服务: %s", " ".join(cmd))
+        self._server_proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        base_url = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 180.0
+        while time.monotonic() < deadline:
+            if not self.is_running:
+                raise RuntimeError("翻译器已停止运行")
+            if self._server_proc.poll() is not None:
+                out = ""
+                try:
+                    out = (self._server_proc.stdout.read() or "")[-500:]
+                except Exception:
+                    pass
+                raise RuntimeError(f"CrispASR 翻译服务启动失败 (code {self._server_proc.returncode}): {out}")
+            try:
+                resp = requests.get(f"{base_url}/health", timeout=2)
+                if resp.status_code < 500:
+                    self._server_url = base_url
+                    return base_url
+            except requests.RequestException:
+                pass
+            time.sleep(0.5)
+        self._stop_server()
+        raise RuntimeError("CrispASR 本地翻译服务启动超时")
+
+    def _stop_server(self) -> None:
+        proc = self._server_proc
+        self._server_proc = None
+        self._server_url = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
+        except Exception:
+            pass
+
+    def _build_llm_prompt(self, text: str, src_code: str, tgt_code: str) -> str:
+        if self.model == "index-translate":
+            src_name = self.LANG_NAME_ZH.get(src_code, "源语言")
+            tgt_name = self.LANG_NAME_ZH.get(tgt_code, self.target_language)
+            return f"请将以下{src_name}文本翻译为{tgt_name}，直接输出翻译结果，不要进行任何解释。\n\n{text}"
+        tgt_name = self.LANG_NAME_EN.get(tgt_code, self.target_language)
+        return (
+            f"Translate the following text into {tgt_name}. "
+            f"Note that you should only output the translated result without any additional explanation:\n\n{text}"
+        )
+
+    def _call_translate_api(self, text: str, src_code: str, tgt_code: str) -> str:
+        base_url = self._ensure_server()
+        if self.model in self.LLM_TRANSLATE_MODELS:
+            prompt = self._build_llm_prompt(text, src_code, tgt_code)
+            resp = requests.post(
+                f"{base_url}/v1/chat/completions",
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.0,
+                    "max_tokens": max(128, min(1024, len(text) * 4)),
+                },
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return (
+                data.get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+                .strip()
+            )
+        api_src = "en" if src_code == "auto" else src_code
+        resp = requests.post(
+            f"{base_url}/v1/translate",
+            json={
+                "input": text,
+                "source_lang": api_src.split("-")[0],
+                "target_lang": tgt_code.split("-")[0],
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return str(data.get("text") or data.get("translation") or "").strip()
+
+    def _translate_cli_fallback(self, text: str, src_code: str, tgt_code: str) -> str:
+        import subprocess
+
+        exe = self._resolve_crisp_exe()
+        api_src = "en" if src_code == "auto" else src_code
+        cmd = [
+            exe,
+            "--backend",
+            self.model,
+            "-m",
+            "auto",
+            "--auto-download",
+            "--text",
+            text,
+            "-sl",
+            api_src.split("-")[0],
+            "-tl",
+            tgt_code.split("-")[0],
+        ]
+        if not self.use_gpu:
+            cmd.append("--no-gpu")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=self.timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"CrispASR CLI 翻译失败 (code {proc.returncode}): {proc.stderr[-300:]}")
+        return (proc.stdout or "").strip().splitlines()[-1].strip() if (proc.stdout or "").strip() else ""
+
+    def translate_subtitle(self, subtitle_data: Union[str, ASRData]) -> ASRData:
+        try:
+            return super().translate_subtitle(subtitle_data)
+        finally:
+            self._stop_server()
+
+    def stop(self):
+        self._stop_server()
+        super().stop()
+
+    def _translate_chunk(self, subtitle_chunk: Dict[str, str]) -> Dict[str, str]:
+        result: Dict[str, str] = {}
+        src_code = self._lang_code(self.source_language, fallback="auto")
+        tgt_code = self._lang_code(self.target_language, fallback="zh")
+
+        for idx, text in subtitle_chunk.items():
+            cache_params = {
+                "model": self.model,
+                "source_language": src_code,
+                "target_language": tgt_code,
+            }
+            cache_result = self.cache_manager.get_translation(
+                text, TranslatorType.CRISP_ASR.value, **cache_params
+            )
+            if cache_result:
+                result[idx] = cache_result
+                continue
+            if not text.strip():
+                result[idx] = text
+                continue
+            try:
+                translated_text = self._call_translate_api(text, src_code, tgt_code)
+            except Exception as srv_err:
+                if self.model in self.LLM_TRANSLATE_MODELS:
+                    raise
+                logger.warning("CrispASR 翻译服务失败，回退 CLI --text: %s", srv_err)
+                translated_text = self._translate_cli_fallback(text, src_code, tgt_code)
+            result[idx] = translated_text
+            try:
+                self.cache_manager.set_translation(
+                    text, translated_text, TranslatorType.CRISP_ASR.value, **cache_params
+                )
+            except Exception as cache_err:
+                logger.warning(f"写入CrispASR翻译缓存失败 {idx}: {cache_err}")
+        return result
+
+
 class TranslatorFactory:
     """翻译器工厂类"""
 
@@ -994,6 +1411,9 @@ class TranslatorFactory:
         is_reflect: bool = False,
         update_callback: Optional[Callable] = None,
         llm_service: Optional[LLMServiceEnum] = None,
+        crisp_asr_translate_model: str = "hy-mt2",
+        crisp_asr_engine_flavor: str = "auto",
+        crisp_asr_use_gpu: bool = True,
     ) -> BaseTranslator:
         """创建翻译器实例"""
         try:
@@ -1041,6 +1461,17 @@ class TranslatorFactory:
                     batch_num=batch_num,
                     target_language=target_language,
                     source_language=source_language,
+                    update_callback=update_callback,
+                )
+            elif translator_type == TranslatorType.CRISP_ASR:
+                return CrispASRTranslator(
+                    thread_num=1,
+                    batch_num=1,
+                    target_language=target_language,
+                    source_language=source_language,
+                    model=crisp_asr_translate_model,
+                    engine_flavor=crisp_asr_engine_flavor,
+                    use_gpu=crisp_asr_use_gpu,
                     update_callback=update_callback,
                 )
             else:

@@ -150,6 +150,7 @@ class Config(QConfig):
     deeplx_endpoint = ConfigItem("Translate", "DeeplxEndpoint", "")
     batch_size = RangeConfigItem("Translate", "BatchSize", 10, RangeValidator(5, 30))
     thread_num = RangeConfigItem("Translate", "ThreadNum", 10, RangeValidator(1, 100))
+    crisp_asr_translate_model = ConfigItem("Translate", "CrispAsrTranslateModel", "hy-mt2")
 
     # ------------------- 批量处理配置 -------------------
     # 同时处理的任务数量（并行）。GPU 显存充足时可调高以提升吞吐。
@@ -200,6 +201,13 @@ class Config(QConfig):
     crisp_asr_alignment_mode = ConfigItem("CrispASR", "AlignmentMode", "default")
     crisp_asr_aligner = ConfigItem("CrispASR", "Aligner", "qwen3-forced-aligner")
     crisp_asr_word_timestamps = ConfigItem("CrispASR", "WordTimestamps", False, BoolValidator())
+    crisp_asr_separation_backend = ConfigItem("CrispASR", "SeparationBackend", "none")
+    crisp_asr_hotwords = ConfigItem("CrispASR", "Hotwords", "")
+    crisp_asr_hotwords_boost = ConfigItem("CrispASR", "HotwordsBoost", "0")
+    crisp_asr_transcript_mode = ConfigItem("CrispASR", "TranscriptMode", "verbatim")
+    crisp_asr_no_speaker_labels = ConfigItem("CrispASR", "NoSpeakerLabels", False, BoolValidator())
+    crisp_asr_frequency_penalty = ConfigItem("CrispASR", "FrequencyPenalty", "0")
+    crisp_asr_chunk_seconds = ConfigItem("CrispASR", "ChunkSeconds", "0")
 
     # ------------------- Faster Whisper 配置 -------------------
     faster_whisper_program = ConfigItem(

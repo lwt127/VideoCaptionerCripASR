@@ -12,7 +12,9 @@ from unittest.mock import MagicMock
 import zipfile
 
 from app.core.bk_asr.crisp_asr import CrispASR
-from app.core.bk_asr.crisp_asr_catalog import CRISP_ASR_BACKENDS, CRISP_ASR_WHISPER_HF_REPOS, resolve_model
+from app.core.bk_asr.crisp_asr_catalog import (
+    CRISP_ASR_BACKENDS, CRISP_ASR_HF_REPOS, CRISP_ASR_WHISPER_HF_REPOS, resolve_model,
+)
 from app.core.bk_asr.crisp_asr_options import ALIGNERS, alignment_args
 from app.thread import crisp_asr_download_thread as dl
 
@@ -61,6 +63,7 @@ class AlignmentTests(unittest.TestCase):
     def test_aligner_keys_exist_in_pinned_registry(self):
         text = (ROOT / "_build/CrispASR/src/crispasr_model_registry.cpp").read_text(encoding="utf-8")
         keys = set(re.findall(r'\{"([^"\n]+)",\s*"', text))
+        self.assertIn("qwen3-forced-aligner-ultra", ALIGNERS)
         self.assertTrue(set(ALIGNERS) <= keys)
 
     def test_command_and_gpu_off_select_cpu_only_runtime(self):
@@ -125,7 +128,7 @@ class CatalogTests(unittest.TestCase):
                     if value == "auto":
                         self.assertIn(backend, keys)
                     else:
-                        self.assertTrue(value in keys or value in files or value in CRISP_ASR_WHISPER_HF_REPOS)
+                        self.assertTrue(value in keys or value in files or value in CRISP_ASR_HF_REPOS)
 
     def test_removed_tts_selection_cannot_silently_run_whisper(self):
         with self.assertRaises(ValueError):
@@ -150,11 +153,22 @@ class EngineTests(unittest.TestCase):
             dl.get_release_asset_url(flavor="cuda13")
 
     def test_wrong_version_abi_and_failed_process_are_rejected(self):
-        for version, abi, rc in (("0.8.25", "12", 0), ("0.8.34", "13", 0), ("0.8.34", "12", 1)):
+        for version, abi, rc in (("0.8.34", "12", 0), ("0.8.61", "13", 0), ("0.8.61", "12", 1)):
             result = subprocess.CompletedProcess([], rc,
                 f"version : {version}\nggml backends : cpu,cuda\ncuda runtime ABI: {abi}\n", "")
             with patch.object(dl.subprocess, "run", return_value=result), self.assertRaises(RuntimeError):
                 dl.validate_engine("fake.exe", "cuda")
+
+    def test_cuda126_flavor_uses_cuda12_abi(self):
+        self.assertEqual(dl.WINDOWS_ASSETS["cuda126"], "crispasr-windows-x86_64-cuda126.zip")
+        ok_result = subprocess.CompletedProcess([], 0,
+            "version : 0.8.61\nggml backends : cpu,cuda\ncuda runtime ABI: 12\n", "")
+        with patch.object(dl.subprocess, "run", return_value=ok_result):
+            dl.validate_engine("fake.exe", "cuda126")
+        bad_result = subprocess.CompletedProcess([], 0,
+            "version : 0.8.61\nggml backends : cpu,cuda\ncuda runtime ABI: 13\n", "")
+        with patch.object(dl.subprocess, "run", return_value=bad_result), self.assertRaises(RuntimeError):
+            dl.validate_engine("fake.exe", "cuda126")
 
     def archive(self, root, unsafe=False):
         archive = root / "engine.zip"

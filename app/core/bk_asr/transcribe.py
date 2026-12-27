@@ -86,6 +86,13 @@ def transcribe(audio_path: str, config: TranscribeConfig, callback=None) -> ASRD
                 "alignment_mode": config.crisp_asr_alignment_mode,
                 "aligner": config.crisp_asr_aligner,
                 "word_timestamps": config.crisp_asr_word_timestamps,
+                "separation_backend": config.crisp_asr_separation_backend,
+                "hotwords": config.crisp_asr_hotwords,
+                "hotwords_boost": config.crisp_asr_hotwords_boost,
+                "transcript_mode": config.crisp_asr_transcript_mode,
+                "no_speaker_labels": config.crisp_asr_no_speaker_labels,
+                "frequency_penalty": config.crisp_asr_frequency_penalty,
+                "chunk_seconds": config.crisp_asr_chunk_seconds,
             }
         )
     elif config.transcribe_model == TranscribeModelEnum.WHISPER_API:

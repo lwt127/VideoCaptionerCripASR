@@ -24,13 +24,22 @@ CRISP_ASR_WHISPER_HF_REPOS = {
     "kotoba-whisper-v2.2-ggml-q8_0.bin": "kenrouse/kotoba-whisper-v2.2-ggml",
 }
 
+CRISP_ASR_HF_REPOS = {
+    **CRISP_ASR_WHISPER_HF_REPOS,
+    "cohere-transcribe-2-q4_k.gguf": "cstr/cohere-transcribe-2.0-GGUF",
+    "cohere-transcribe-2-q8_0.gguf": "cstr/cohere-transcribe-2.0-GGUF",
+    "cohere-transcribe-2-nano-q4_k.gguf": "cstr/cohere-transcribe-2.0-nano-GGUF",
+    "cohere-transcribe-2-nano-q8_0.gguf": "cstr/cohere-transcribe-2.0-nano-GGUF",
+}
+
 
 # VAD 方法关键字（传给 -vm/--vad-model）
 CRISP_ASR_VAD_METHODS = [
-    {"label": "Silero (默认, 标准, ~885KB)", "value": "silero"},
+    {"label": "Silero v6.3 (默认, 标准, ~885KB)", "value": "silero"},
     {"label": "FireRedVAD (推荐, F1=97.57%, 2.4MB)", "value": "firered"},
     {"label": "MarbleNet (最小, 439KB, 6 语言)", "value": "marblenet"},
     {"label": "Whisper-VAD (实验性, 22MB, 较慢)", "value": "whisper-vad"},
+    {"label": "Silero v6.2 (兼容旧版)", "value": "silero-v6.2"},
 ]
 
 
@@ -140,6 +149,11 @@ CRISP_ASR_BACKENDS = [
             _auto("CTC 1.1B (英语)", "fastconformer-ctc", "parakeet-ctc-1.1b", ["en"]),
             _auto("CTC 1.1B 日语 GAL (Q8, ~1.2GB)", "fastconformer-ctc", "parakeet-ctc-1.1b-ja", ["ja"]),
             _auto("ReazonSpeech NeMo v2 (日语, RNNT, Q8, ~704MB)", "parakeet", "reazonspeech", ["ja"]),
+            _auto("Parakeet Ultra (Q4, ~402MB, CC-BY-4.0)", "parakeet", "parakeet-ultra", ["en"]),
+            _auto("Parakeet Redux (Q2, ~217MB, CC-BY-4.0)", "parakeet", "parakeet-redux", ["en"]),
+            _auto("Fluid Speech Pro (英语, Q8, ~677MB)", "parakeet", "fluid-speech-pro", ["en"]),
+            _auto("Fluid Speech Pro Clean (降噪版, Q8)", "parakeet", "fluid-speech-pro-clean", ["en"]),
+            _auto("Orukeet (英语, Q4, ~402MB)", "parakeet", "orukeet", ["en"]),
         ],
     },
     {
@@ -189,6 +203,7 @@ CRISP_ASR_BACKENDS = [
             _auto("Granite 4.1 2B", "granite-4.1"),
             _auto("Granite 4.1 2B Plus (含标点)", "granite-4.1-plus"),
             _auto("Granite 4.1 2B NAR (非自回归)", "granite-4.1-nar"),
+            _auto("Granite Speech 5.0 2B (Q4)", "granite", "granite-speech-5.0-2b-q4_k.gguf", ["en"]),
         ],
     },
     {
@@ -199,6 +214,11 @@ CRISP_ASR_BACKENDS = [
             _auto("Qwen3-ASR 0.6B (自动下载)", "qwen3"),
             _auto("Qwen3-ASR 1.7B", "qwen3-1.7b"),
             _auto("Qwen3 1.7B 日语动漫 (Q4, ~1.3GB)", "qwen3", "qwen3-ja-anime", ["ja"]),
+            _auto("Rumble-2-Flash (轻量高速, ~470MB)", "rumble-2-flash", "auto", _MULTI_50),
+            _auto("Odesa-1 Mini (英语, ~1.6GB)", "odesa-1-mini", "auto", ["en"]),
+            _auto("Musci-ASR (多语言, Q4 imatrix, ~1.6GB)", "musci-asr", "auto", _MULTI_50),
+            _auto("Confucius4-R2T2 (有道流式, ~1.6GB)", "qwen3", "confucius4-r2t2", _MULTI_50),
+            _auto("Oruk-Fourier 2B (CC-BY-NC-4.0 非商用)", "oruk-fourier-2b", "auto", _MULTI_50),
         ],
     },
     {
@@ -221,6 +241,35 @@ CRISP_ASR_BACKENDS = [
         ],
     },
     {
+        "label": "Cohere Transcribe 2 (✨推荐✨, 14 语言, 词级时间戳/热词)",
+        "backend": "cohere_v2",
+        "languages": [
+            "en", "fr", "de", "es", "it", "pt", "nl", "ja", "ko", "zh", "ar", "ru", "hi", "vi",
+        ],
+        "models": [
+            {
+                "label": "Cohere Transcribe 2 (Q4_K, ~1.4GB)",
+                "value": "cohere-transcribe-2-q4_k.gguf",
+                "backend": "cohere_v2",
+            },
+            {
+                "label": "Cohere Transcribe 2 (Q8_0, 高精度)",
+                "value": "cohere-transcribe-2-q8_0.gguf",
+                "backend": "cohere_v2",
+            },
+            {
+                "label": "Cohere Transcribe 2 Nano (Q4_K, 轻量高速)",
+                "value": "cohere-transcribe-2-nano-q4_k.gguf",
+                "backend": "cohere_v2",
+            },
+            {
+                "label": "Cohere Transcribe 2 Nano (Q8_0)",
+                "value": "cohere-transcribe-2-nano-q8_0.gguf",
+                "backend": "cohere_v2",
+            },
+        ],
+    },
+    {
         "label": "Cohere Transcribe (13 语言)",
         "backend": "cohere",
         "languages": [
@@ -235,6 +284,89 @@ CRISP_ASR_BACKENDS = [
                 "backend": "cohere",
                 "languages": ["ja"],
             },
+            {
+                "label": "Cohere ASR 日语 (Q8_0)",
+                "value": "cohere-asr-ja-q8_0.gguf",
+                "backend": "cohere",
+                "languages": ["ja"],
+            },
+        ],
+    },
+    {
+        "label": "Haas-ja v1.0 (日语专用, Apache-2.0)",
+        "backend": "haas",
+        "languages": ["ja"],
+        "models": [
+            _auto("Haas-ja v1.0 Q8 (默认, ~626MB)", "haas"),
+            _auto("Haas-ja v1.0 Q4 (~368MB)", "haas", "haas-ja-v1.0-q4_k.gguf"),
+            _auto("Haas-ja v1.0 F16 (~1.18GB)", "haas", "haas-ja-v1.0-f16.gguf"),
+        ],
+    },
+    {
+        "label": "Hikari Medium (SB Intuitions, 日语, MIT)",
+        "backend": "hikari",
+        "languages": ["ja"],
+        "models": [
+            _auto("Hikari Medium F16 (默认, ~1.5GB)", "hikari"),
+            _auto("Hikari Medium Q8 (~873MB)", "hikari", "hikari-medium-q8_0.gguf"),
+            _auto("Hikari Medium Q4 (~636MB)", "hikari", "hikari-medium-q4_k.gguf"),
+        ],
+    },
+    {
+        "label": "MOSS-Transcribe-Diarize 0.9B (原生说话人区分, 多语言)",
+        "backend": "moss-diarize",
+        "languages": _MULTI_50,
+        "models": [
+            _auto("MOSS-Transcribe-Diarize 0.9B (自动下载, 含分人)", "moss-diarize"),
+        ],
+    },
+    {
+        "label": "Dolphin (中文普通话 + 方言, 流式)",
+        "backend": "dolphin",
+        "languages": ["zh", "yue"],
+        "models": [
+            _auto("Dolphin 中文方言 Small (自动下载)", "dolphin"),
+        ],
+    },
+    {
+        "label": "X-ASR (中英双语, Q8)",
+        "backend": "xasr",
+        "languages": ["zh", "en"],
+        "models": [
+            _auto("X-ASR 中英 (自动下载)", "xasr"),
+        ],
+    },
+    {
+        "label": "TheWhisper Large v3 Turbo (多语言, ~474MB, CC-BY-4.0)",
+        "backend": "thewhisper",
+        "languages": _MULTI_50,
+        "models": [
+            _auto("TheWhisper Large v3 Turbo Q4 (自动下载)", "thewhisper"),
+        ],
+    },
+    {
+        "label": "Hojo-ASR (多语言, 原生语种检测)",
+        "backend": "hojo-asr",
+        "languages": _MULTI_50,
+        "models": [
+            _auto("Hojo-ASR Multi V1 (自动下载)", "hojo-asr"),
+            _auto("Hojo-ASR V1 (~4.1GB)", "hojo-asr", "hojo-asr-v1"),
+        ],
+    },
+    {
+        "label": "Jais-ASR (阿拉伯语)",
+        "backend": "jais-asr",
+        "languages": ["ar"],
+        "models": [
+            _auto("Jais-ASR (Q4, 自动下载)", "jais-asr"),
+        ],
+    },
+    {
+        "label": "Nemotron 3.5 ASR Streaming (英语, 0.6B)",
+        "backend": "nemotron",
+        "languages": ["en"],
+        "models": [
+            _auto("Nemotron 3.5 Streaming 0.6B (自动下载)", "nemotron"),
         ],
     },
     {
@@ -309,7 +441,11 @@ CRISP_ASR_BACKENDS = [
     },
     {
         "label": "GigaAM v3 (俄语, MIT)", "backend": "gigaam", "languages": ["ru"],
-        "models": [_auto("GigaAM v3 e2e RNNT (Q8, ~249MB)", "gigaam")],
+        "models": [
+            _auto("GigaAM v3 e2e RNNT (Q8, ~249MB)", "gigaam"),
+            _auto("GigaAM v4 e2e RNNT (俄语, Q8)", "gigaam", "gigaam-v4", ["ru"]),
+            _auto("GigaAM Multilingual v2 (多语言, Q8)", "gigaam", "gigaam-multilingual-v2", _MULTI_50),
+        ],
     },
     {
         "label": "Canary-Qwen 2.5B (英语, CC-BY-4.0)",
@@ -341,9 +477,11 @@ CRISP_ASR_BACKENDS = [
 
 # 文本翻译后端（text-to-text），非语音识别；如需可在 UI 中单列。
 CRISP_ASR_TRANSLATION_BACKENDS = [
-    {"label": "m2m100 418M (100 语言)", "backend": "m2m100", "value": "auto"},
-    {"label": "m2m100 WMT21 (英↔7 语言)", "backend": "m2m100-wmt21", "value": "auto"},
-    {"label": "MADLAD-400 3B (419 语言)", "backend": "madlad", "value": "auto"},
+    {"label": "Hy-MT2 1.8B (腾讯本地翻译, ~1.1GB, 推荐)", "backend": "hy-mt2", "value": "auto"},
+    {"label": "Index-Translate 2B (本地翻译, ~1.3GB)", "backend": "index-translate", "value": "auto"},
+    {"label": "M2M100 418M (100 语言, ~502MB)", "backend": "m2m100", "value": "auto"},
+    {"label": "MADLAD-400 3B (419 语言, ~1.9GB)", "backend": "madlad", "value": "auto"},
+    {"label": "Marian OPUS-MT (轻量双语, ~84MB)", "backend": "marian", "value": "auto"},
 ]
 
 
@@ -377,6 +515,9 @@ def normalize_selection(backend, model, vad, lid):
                 else:
                     lid = entry["value"]
                 break
+        else:
+            if name == "vad" and value == "Silero (默认, 标准, ~885KB)":
+                vad = "silero"
     return backend, model, vad, lid
 
 
@@ -417,11 +558,12 @@ def get_language_codes(backend_label: str, model_label: "str | None" = None) -> 
     return b.get("languages")
 
 
-# CrispASR v0.8.34 的 --list-backends-json 运行时 capability matrix 中，只有
-# Whisper 与 SenseVoice 声明 language-detect。其余 ASR 后端的 `-l auto` 都会走
-# 外部 audio-LID 预处理步骤，默认会使用 whisper-tiny；本应用允许用户改选 ECAPA、
-# FireRed 等 LID 模型。不要以 README 的语言覆盖表推断原生 LID。
-_NATIVE_LID_BACKENDS = {"whisper", "sensevoice"}
+# CrispASR v0.8.61 的 --list-backends-json 运行时 capability matrix 中声明
+# language-detect 的 ASR 后端；其余后端的 `-l auto` 走外部 audio-LID 预处理步骤。
+_NATIVE_LID_BACKENDS = {
+    "whisper", "sensevoice", "cohere_v2", "qwen3", "qwen3-1.7b",
+    "mega-asr", "mimo-asr", "hojo-asr", "index-echo", "raon-speech",
+}
 
 
 def _resolve_effective_backend(backend_label: str, model_label: "str | None" = None) -> "str | None":
@@ -444,7 +586,8 @@ def supports_auto_lid(backend_label: str, model_label: "str | None" = None) -> b
     条件：该组合的语言集不受限（get_language_codes 返回 None，即支持多语言/大语种
     集），且实际生效的 --backend 值在 _NATIVE_LID_BACKENDS 名单中。
     """
-    if get_language_codes(backend_label, model_label) is not None:
+    codes = get_language_codes(backend_label, model_label)
+    if codes is not None and len(codes) < 2:
         return False
     effective_backend = _resolve_effective_backend(backend_label, model_label)
     if effective_backend is None:

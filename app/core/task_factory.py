@@ -68,6 +68,18 @@ class TaskFactory:
             cfg.crisp_asr_backend.value, cfg.crisp_asr_model.value,
             cfg.crisp_asr_vad_method.value, cfg.crisp_asr_lid_method.value,
         )
+        def _safe_float(val, default=0.0):
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return default
+
+        def _safe_int(val, default=0):
+            try:
+                return int(float(val))
+            except (TypeError, ValueError):
+                return default
+
         config = TranscribeConfig(
             transcribe_model=cfg.transcribe_model.value,
             transcribe_language=LANGUAGES[cfg.transcribe_language.value.value],
@@ -86,6 +98,13 @@ class TaskFactory:
             crisp_asr_alignment_mode=cfg.crisp_asr_alignment_mode.value,
             crisp_asr_aligner=cfg.crisp_asr_aligner.value,
             crisp_asr_word_timestamps=cfg.crisp_asr_word_timestamps.value,
+            crisp_asr_separation_backend=cfg.crisp_asr_separation_backend.value,
+            crisp_asr_hotwords=cfg.crisp_asr_hotwords.value,
+            crisp_asr_hotwords_boost=_safe_float(cfg.crisp_asr_hotwords_boost.value, 0.0),
+            crisp_asr_transcript_mode=cfg.crisp_asr_transcript_mode.value,
+            crisp_asr_no_speaker_labels=cfg.crisp_asr_no_speaker_labels.value,
+            crisp_asr_frequency_penalty=_safe_float(cfg.crisp_asr_frequency_penalty.value, 0.0),
+            crisp_asr_chunk_seconds=_safe_int(cfg.crisp_asr_chunk_seconds.value, 0),
             crisp_asr_license_acceptances=tuple(
                 cfg.crisp_asr_license_acceptances.value
                 if isinstance(cfg.crisp_asr_license_acceptances.value, list) else []
@@ -225,6 +244,9 @@ class TaskFactory:
             need_remove_punctuation=cfg.needs_remove_punctuation.value,
             # 字幕提示
             custom_prompt_text=cfg.custom_prompt_text.value,
+            crisp_asr_translate_model=cfg.crisp_asr_translate_model.value,
+            crisp_asr_engine_flavor=cfg.crisp_asr_engine_flavor.value,
+            crisp_asr_use_gpu=cfg.crisp_asr_use_gpu.value,
         )
 
         return SubtitleTask(

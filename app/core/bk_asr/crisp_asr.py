@@ -9,18 +9,24 @@ from ...config import BIN_PATH, MODEL_PATH
 from ..utils.logger import setup_logger
 from .asr_data import ASRData, ASRDataSeg
 from .base import BaseASR
-from .crisp_asr_catalog import CRISP_ASR_WHISPER_HF_REPOS
+from .crisp_asr_catalog import CRISP_ASR_HF_REPOS, CRISP_ASR_WHISPER_HF_REPOS
 from .crisp_asr_licenses import accepted_license_tag
-from .crisp_asr_options import ENGINE_FLAVORS, alignment_args
+from .crisp_asr_options import (
+    ENGINE_FLAVORS,
+    SEPARATION_BACKENDS,
+    SEPARATION_STEMS,
+    TRANSCRIPT_MODES,
+    alignment_args,
+)
 
 logger = setup_logger("crisp_asr")
 
 # CrispASR 二进制目录（随应用打包在 resource/bin/CrispASR 下）
 CRISP_ASR_BIN = Path(BIN_PATH) / "CrispASR" / "crispasr.exe"
 
-# 期望的最低引擎版本；低于该版本的本地引擎会被自动升级（下载 v0.8.34）。
+# 期望的最低引擎版本；低于该版本的本地引擎会被自动升级（下载 v0.8.61）。
 # 与 crisp_asr_download_thread.CRISP_ASR_PINNED_TAG 保持一致。
-CRISP_ASR_MIN_VERSION = (0, 8, 34)
+CRISP_ASR_MIN_VERSION = (0, 8, 61)
 
 # CrispASR 引擎内部把解码后的采样点数量强转为 32 位有符号 int
 # （examples/cli/crispasr_run.cpp: `(int)samples.size()`）。解码后统一为
@@ -136,6 +142,13 @@ class CrispASR(BaseASR):
         alignment_mode: str = "default",
         aligner: str = "qwen3-forced-aligner",
         word_timestamps: bool = False,
+        separation_backend: str = "none",
+        hotwords: str = "",
+        hotwords_boost: float = 0.0,
+        transcript_mode: str = "verbatim",
+        no_speaker_labels: bool = False,
+        frequency_penalty: float = 0.0,
+        chunk_seconds: int = 0,
     ):
         super().__init__(audio_path, False)
         assert os.path.exists(audio_path), f"音频文件 {audio_path} 不存在"
@@ -143,21 +156,32 @@ class CrispASR(BaseASR):
 
         self.backend = backend or "whisper"
         self.vad_method = vad_method or "silero"
+        if separation_backend not in SEPARATION_BACKENDS:
+            raise ValueError(f"未知人声分离后端: {separation_backend}")
+        self.separation_backend = separation_backend
+        if transcript_mode not in TRANSCRIPT_MODES:
+            raise ValueError(f"未知转录风格: {transcript_mode}")
+        self.transcript_mode = transcript_mode
         # Enforce consent outside the GUI too, before downloads or inference.
         self.accepted_license = accepted_license_tag(
             self.backend, model or "auto", license_acceptances
+        )
+        self.separation_accepted_license = (
+            accepted_license_tag(self.separation_backend, "auto", license_acceptances)
+            if self.separation_backend != "none"
+            else None
         )
 
         # Only use exact local matches. A missing selected model must never
         # silently turn into "auto" or a different quantization/architecture.
         self.model_arg = model or "auto"
         self.hf_repo = None
-        if self.backend == "whisper" and self.model_arg in CRISP_ASR_WHISPER_HF_REPOS:
+        if self.model_arg in CRISP_ASR_HF_REPOS:
             candidate = Path(MODEL_PATH) / self.model_arg
             if candidate.is_file():
                 self.model_arg = str(candidate)
             else:
-                self.hf_repo = CRISP_ASR_WHISPER_HF_REPOS[self.model_arg]
+                self.hf_repo = CRISP_ASR_HF_REPOS[self.model_arg]
         elif self.backend == "whisper" and self.model_arg not in ("auto", "default"):
             if not Path(self.model_arg).is_file():
                 raise ValueError(f"找不到指定 Whisper 模型: {self.model_arg}，不会改用其他模型")
@@ -179,6 +203,11 @@ class CrispASR(BaseASR):
         self.need_word_time_stamp = need_word_time_stamp or self.word_timestamps
         self.alignment_mode = alignment_mode
         self.aligner = aligner
+        self.hotwords = (hotwords or "").strip()
+        self.hotwords_boost = float(hotwords_boost or 0.0)
+        self.no_speaker_labels = bool(no_speaker_labels)
+        self.frequency_penalty = float(frequency_penalty or 0.0)
+        self.chunk_seconds = int(chunk_seconds or 0)
         self._alignment_args = alignment_args(
             alignment_mode, aligner, language, self.word_timestamps
         )
@@ -305,7 +334,117 @@ class CrispASR(BaseASR):
                 ["--prompt", "你好，我们需要使用简体中文，以下是普通话的句子。"]
             )
 
+        # 热词增强 / 上下文提示（v0.8.61）
+        if self.hotwords:
+            if self.backend in ("qwen3", "qwen3-1.7b", "vibevoice"):
+                params.extend(["--context", self.hotwords])
+            else:
+                params.extend(["--hotwords", self.hotwords])
+                if self.hotwords_boost > 0:
+                    params.extend(["--hotwords-boost", f"{self.hotwords_boost:g}"])
+
+        # Cohere Transcribe 2 转录风格（verbatim 默认不传）
+        if self.backend == "cohere_v2" and self.transcript_mode != "verbatim":
+            params.extend(["--transcript-mode", self.transcript_mode])
+
+        # 隐藏说话人标签
+        if self.no_speaker_labels:
+            params.append("--no-speaker-labels")
+
+        # 防重复惩罚
+        if self.frequency_penalty > 0:
+            params.extend(["--frequency-penalty", f"{self.frequency_penalty:g}"])
+
+        # 无 VAD 时的回退分块时长
+        if self.chunk_seconds > 0:
+            params.extend(["--chunk-seconds", str(int(self.chunk_seconds))])
+
         return params
+
+    def _build_separation_command(self, wav_path: Path, sep_out_dir: Path) -> list[str]:
+        """构建人声分离 / 降噪预处理命令行参数（--separate）。"""
+        params = [
+            str(self.crisp_asr_path),
+            "--separate",
+            "--backend",
+            self.separation_backend,
+            "-m",
+            "auto",
+            "--auto-download",
+            "-f",
+            str(wav_path),
+            "--sep-output-dir",
+            str(sep_out_dir),
+        ]
+        stem = SEPARATION_STEMS.get(self.separation_backend, "all")
+        if stem and stem != "all":
+            params.extend(["--stems", stem])
+        if not self.use_gpu:
+            params.append("--no-gpu")
+        if self.separation_accepted_license:
+            params.extend(["--accept-license", self.separation_accepted_license])
+        return params
+
+    def _separate_audio(self, wav_path: Path, work_dir: Path, callback) -> list[Path]:
+        """执行 CrispASR 人声分离预处理，返回重采样为 16kHz 单声道的 WAV 轨道列表。"""
+        sep_out = work_dir / "separated"
+        sep_out.mkdir(parents=True, exist_ok=True)
+        callback(5, f"正在执行人声分离 ({self.separation_backend})…")
+        params = self._build_separation_command(wav_path, sep_out)
+        logger.info("人声分离命令: %s", " ".join(params))
+        result = subprocess.run(
+            params,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        if result.returncode != 0:
+            tail = (result.stderr or result.stdout or "")[-500:]
+            raise RuntimeError(
+                f"人声分离失败 ({self.separation_backend}, code {result.returncode}): {tail}"
+            )
+        stem = SEPARATION_STEMS.get(self.separation_backend, "all")
+        if stem and stem != "all":
+            candidates = sorted(sep_out.glob(f"*_{stem}.wav"))
+        else:
+            candidates = sorted(sep_out.glob("*.wav"))
+        if not candidates:
+            candidates = sorted(sep_out.glob("*.wav"))
+        if not candidates:
+            raise RuntimeError(f"人声分离未生成输出 WAV 文件: {sep_out}")
+
+        resampled: list[Path] = []
+        for idx, track in enumerate(candidates):
+            out_16k = work_dir / f"sep_16k_{idx:02d}.wav"
+            ff_cmd = [
+                "ffmpeg",
+                "-i",
+                str(track),
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-af",
+                "aresample=async=1",
+                "-rf64",
+                "auto",
+                "-y",
+                str(out_16k),
+            ]
+            ff = subprocess.run(
+                ff_cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if ff.returncode != 0 or not out_16k.is_file():
+                raise RuntimeError(f"分离音轨重采样失败: {ff.stderr[-500:]}")
+            resampled.append(out_16k)
+        return resampled
 
     def _run(self, callback=None) -> str:
         if callback is None:
@@ -316,6 +455,56 @@ class CrispASR(BaseASR):
 
         total_duration = self.get_audio_duration(self.audio_path) or 600
         logger.info("音频总时长: %d 秒", total_duration)
+
+        if self.separation_backend != "none":
+            temp_root = Path(tempfile.gettempdir()) / "bk_asr"
+            temp_root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=temp_root) as temp_path:
+                tracks = self._separate_audio(
+                    Path(self.audio_path), Path(temp_path), callback
+                )
+                if len(tracks) == 1:
+                    track_path = str(tracks[0])
+                    if total_duration > CRISPASR_MAX_SINGLE_RUN_SECONDS:
+                        orig = self.audio_path
+                        try:
+                            self.audio_path = track_path
+                            return self._run_split_on_silence(total_duration, callback)
+                        finally:
+                            self.audio_path = orig
+                    return self._transcribe_wav_to_srt(track_path, total_duration, callback)
+                # 多说话人独立音轨（如 MT-Sidon）：逐轨转录并按时间轴合并
+                all_segments: list[ASRDataSeg] = []
+                n_tracks = len(tracks)
+                for idx, track in enumerate(tracks, 1):
+                    base_pct = int((idx - 1) / n_tracks * 100)
+                    span = max(1, int(100 / n_tracks))
+
+                    def _track_cb(p, msg, _base=base_pct, _span=span, _idx=idx):
+                        callback(
+                            min(98, _base + int(p * _span / 100)),
+                            f"[speaker {_idx}/{n_tracks}] {msg}",
+                        )
+
+                    seg_srt = self._transcribe_wav_to_srt(
+                        str(track), total_duration, _track_cb
+                    )
+                    seg_data = ASRData.from_srt(seg_srt)
+                    for s in seg_data.segments:
+                        text = s.text.strip()
+                        if not self.no_speaker_labels and text:
+                            text = f"(speaker {idx}) {text}"
+                        all_segments.append(
+                            ASRDataSeg(
+                                text,
+                                s.start_time,
+                                s.end_time,
+                                getattr(s, "translated_text", "") or "",
+                            )
+                        )
+                all_segments.sort(key=lambda seg: (seg.start_time, seg.end_time))
+                callback(100, "转换完成")
+                return ASRData(all_segments).to_srt()
 
         # 超过引擎 32 位采样点上限（~37.28h）的超长音频：按静音点切分后逐段转录。
         if total_duration > CRISPASR_MAX_SINGLE_RUN_SECONDS:
@@ -641,6 +830,8 @@ class CrispASR(BaseASR):
             f"crispasr-{self.crc32_hex}-{self.word_timestamps}"
             f"-{self.backend}-{Path(str(self.model_arg)).name}-{self.language}"
             f"-{self.alignment_mode}-{self.aligner}-{self.engine_flavor}-{self.use_gpu}"
+            f"-{self.separation_backend}-{self.transcript_mode}-{self.no_speaker_labels}"
+            f"-{self.hotwords}-{self.hotwords_boost:g}-{self.frequency_penalty:g}-{self.chunk_seconds}"
         )
 
     def get_audio_duration(self, filepath: str) -> int:

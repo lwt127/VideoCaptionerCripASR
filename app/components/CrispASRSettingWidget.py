@@ -27,8 +27,18 @@ from app.core.bk_asr.crisp_asr_catalog import (
     resolve_model,
     supports_auto_lid,
 )
+from app.components.LineEditSettingCard import LineEditSettingCard
 from app.core.bk_asr.crisp_asr_licenses import model_license
-from app.core.bk_asr.crisp_asr_options import ALIGNERS, ALIGNMENT_MODES, ENGINE_FLAVORS
+from app.core.bk_asr.crisp_asr_options import (
+    ALIGNERS,
+    ALIGNMENT_MODES,
+    CHUNK_SECONDS_OPTIONS,
+    ENGINE_FLAVORS,
+    FREQUENCY_PENALTY_OPTIONS,
+    HOTWORDS_BOOST_OPTIONS,
+    SEPARATION_BACKENDS,
+    TRANSCRIPT_MODES,
+)
 from app.components.crisp_asr_license_dialog import ensure_crispasr_license
 from app.core.entities import LANGUAGES, TranscribeConfig, TranscribeLanguageEnum, TranscribeModelEnum
 from app.core.utils.logger import setup_logger
@@ -119,7 +129,7 @@ def _enum_members_for_codes(codes, include_auto: bool = False):
 
 
 # “自动检测”在需要额外 LID 预处理步骤的后端上显示的专用文案，用于和原生自动
-# 识别的“自动检测”区分开。具体能力由 CrispASR v0.8.34 runtime matrix 判定。
+# 识别的“自动检测”区分开。具体能力由 CrispASR v0.8.61 runtime matrix 判定。
 _AUTO_LID_PRE_STEP_LABEL = "自动检测 (LID 预处理)"
 
 
@@ -326,6 +336,41 @@ class CrispASRSettingWidget(QWidget):
             self.tr("每词一个字幕块（中日文通常逐字）；缺少真实词级时间戳会报错，请选择合适的对齐模型"),
             cfg.crisp_asr_word_timestamps, self.setting_group,
         )
+        self.separation_card = KeyedComboSettingCard(
+            cfg.crisp_asr_separation_backend, self.tr("人声分离预处理"),
+            self.tr("转录前先分离人声/降噪（BGM 较多或多人重叠时推荐；MT-Sidon 需非商用授权确认）"),
+            SEPARATION_BACKENDS, self.setting_group,
+        )
+        self.transcript_mode_card = KeyedComboSettingCard(
+            cfg.crisp_asr_transcript_mode, self.tr("转录风格 (Cohere 2)"),
+            self.tr("仅适用于 Cohere Transcribe 2：逐字保留语气词或输出精简文本"),
+            TRANSCRIPT_MODES, self.setting_group,
+        )
+        self.hotwords_card = LineEditSettingCard(
+            cfg.crisp_asr_hotwords, FIF.EDIT, self.tr("热词增强"),
+            self.tr("逗号分隔的专有名词或人名；Qwen3/VibeVoice 作为上下文注入，其他后端用于偏置"),
+            self.tr("例如: 专有名词,人名,术语"), self.setting_group,
+        )
+        self.hotwords_boost_card = KeyedComboSettingCard(
+            cfg.crisp_asr_hotwords_boost, self.tr("热词权重"),
+            self.tr("控制热词偏置强度（仅对 --hotwords 后端生效）"),
+            HOTWORDS_BOOST_OPTIONS, self.setting_group,
+        )
+        self.no_speaker_labels_card = SwitchSettingCard(
+            FIF.CHECKBOX, self.tr("隐藏说话人标签"),
+            self.tr("输出字幕时移除 (speaker N) 标签（保留说话人分离本身）"),
+            cfg.crisp_asr_no_speaker_labels, self.setting_group,
+        )
+        self.freq_penalty_card = KeyedComboSettingCard(
+            cfg.crisp_asr_frequency_penalty, self.tr("防重复惩罚"),
+            self.tr("惩罚自回归模型重复生成相同词句（长音频出现循环时可适当提高）"),
+            FREQUENCY_PENALTY_OPTIONS, self.setting_group,
+        )
+        self.chunk_seconds_card = KeyedComboSettingCard(
+            cfg.crisp_asr_chunk_seconds, self.tr("无 VAD 分块时长"),
+            self.tr("关闭 VAD 时的回退分块长度（秒）"),
+            CHUNK_SECONDS_OPTIONS, self.setting_group,
+        )
 
         # 添加卡片
         self.setting_group.addSettingCard(self.backend_card)
@@ -335,7 +380,20 @@ class CrispASRSettingWidget(QWidget):
         self.setting_group.addSettingCard(self.lid_method_card)
         self.setting_group.addSettingCard(self.vad_card)
         self.setting_group.addSettingCard(self.vad_method_card)
-        for card in (self.gpu_card, self.flavor_card, self.alignment_card, self.aligner_card, self.word_card):
+        for card in (
+            self.gpu_card,
+            self.flavor_card,
+            self.separation_card,
+            self.transcript_mode_card,
+            self.hotwords_card,
+            self.hotwords_boost_card,
+            self.no_speaker_labels_card,
+            self.freq_penalty_card,
+            self.chunk_seconds_card,
+            self.alignment_card,
+            self.aligner_card,
+            self.word_card,
+        ):
             self.setting_group.addSettingCard(card)
         self.setting_group.addSettingCard(self.engine_card)
 
@@ -348,6 +406,8 @@ class CrispASRSettingWidget(QWidget):
         self.language_card.comboBox.setMinimumWidth(200)
         self.lid_method_card.comboBox.setMinimumWidth(220)
         self.vad_method_card.comboBox.setMinimumWidth(260)
+        self.separation_card.comboBox.setMinimumWidth(260)
+        self.transcript_mode_card.comboBox.setMinimumWidth(240)
 
         self.scrollArea.setWidget(self.container)
         self.scrollArea.setWidgetResizable(True)
@@ -379,6 +439,7 @@ class CrispASRSettingWidget(QWidget):
         self.vad_card.checkedChanged.connect(self._on_vad_toggled)
         self.alignment_card.changed.connect(self._on_alignment_changed)
         self.flavor_card.changed.connect(self._on_flavor_changed)
+        self.separation_card.changed.connect(self._on_separation_changed)
 
     def _on_backend_changed(self, backend_label: str):
         """后端切换：刷新模型列表 + 语言列表（模型列表刷新会触发 _on_model_changed，
@@ -428,10 +489,18 @@ class CrispASRSettingWidget(QWidget):
             self.license_card.setEnabled(False)
             return
         license = model_license(backend, model)
+        sep_backend = cfg.crisp_asr_separation_backend.value or "none"
+        sep_license = model_license(sep_backend, "auto") if sep_backend != "none" else None
+        notices = []
+        if license:
+            notices.append(ui_text(license.notice))
+        if sep_license:
+            notices.append(ui_text(sep_license.notice))
         self.license_card.setContent(
-            ui_text(license.notice) if license else self.tr("此模型没有额外的应用内授权确认；仍须遵守模型条款")
+            " | ".join(notices) if notices else self.tr("此模型没有额外的应用内授权确认；仍须遵守模型条款")
         )
-        self.license_card.setEnabled(license is not None)
+        self.license_card.setEnabled(bool(notices))
+        self.transcript_mode_card.setEnabled(backend == "cohere_v2")
         members = self._language_members_for(backend_label, model_label)
         auto_label = (
             self.tr(_AUTO_LID_PRE_STEP_LABEL)
@@ -468,8 +537,14 @@ class CrispASRSettingWidget(QWidget):
             transcribe_model=TranscribeModelEnum.CRISP_ASR,
             crisp_asr_backend=self.backend_card.current_key(),
             crisp_asr_model=self.model_card.current_key(),
+            crisp_asr_separation_backend=self.separation_card.comboBox.currentData() or "none",
         )
         ensure_crispasr_license(self, config)
+
+    def _on_separation_changed(self, _backend):
+        self._refresh_language_and_lid(
+            self.backend_card.current_key(), self.model_card.current_key(), keep_saved=True
+        )
 
     def _on_alignment_changed(self, mode):
         self.aligner_card.setEnabled(mode in ("fallback", "force"))

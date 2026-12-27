@@ -180,6 +180,7 @@ class SubtitleThread(QThread):
                             TranslatorServiceEnum.BING,
                             TranslatorServiceEnum.GOOGLE,
                             TranslatorServiceEnum.SAKANA,
+                            TranslatorServiceEnum.CRISP_ASR,
                         ]
                     )
                 )
@@ -238,6 +239,7 @@ class SubtitleThread(QThread):
                 TranslatorServiceEnum.BING: TranslatorType.BING,
                 TranslatorServiceEnum.GOOGLE: TranslatorType.GOOGLE,
                 TranslatorServiceEnum.SAKANA: TranslatorType.SAKANA,
+                TranslatorServiceEnum.CRISP_ASR: TranslatorType.CRISP_ASR,
             }
             if subtitle_config.need_translate:
                 self.progress.emit(0, self.tr("翻译字幕..."))
@@ -255,6 +257,9 @@ class SubtitleThread(QThread):
                     is_reflect=subtitle_config.need_reflect,
                     update_callback=self.callback,
                     llm_service=subtitle_config.llm_service,
+                    crisp_asr_translate_model=subtitle_config.crisp_asr_translate_model,
+                    crisp_asr_engine_flavor=subtitle_config.crisp_asr_engine_flavor,
+                    crisp_asr_use_gpu=subtitle_config.crisp_asr_use_gpu,
                 )
                 asr_data = self.translator.translate_subtitle(asr_data)
                 # 移除末尾标点符号

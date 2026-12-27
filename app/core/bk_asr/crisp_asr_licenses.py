@@ -12,7 +12,7 @@ class ModelLicense:
     tag: str
     url: str
     notice: str
-    revision: str = "crispasr-0.8.34"
+    revision: str = "crispasr-0.8.61"
 
 
 _FUNASR_NOTICE = "FunASR Model License v1.1：请阅读归属声明及使用条款；不等于禁止商业使用。"
@@ -39,6 +39,14 @@ MODEL_LICENSES = {
     "moonshine-tiny-de": ModelLicense(
         "cc-by-nc-sa-4.0", "https://huggingface.co/fidoriel/moonshine-tiny-de",
         "CC BY-NC-SA 4.0：仅限非商业用途，须署名并按相同方式共享。"
+    ),
+    "oruk-fourier-2b": ModelLicense(
+        "cc-by-nc-4.0", "https://huggingface.co/oruk/oruk-fourier-2b",
+        "CC BY-NC 4.0：仅限非商业用途，须署名。"
+    ),
+    "mtsidon": ModelLicense(
+        "cc-by-nc-4.0", "https://huggingface.co/sarulab-speech/MT-Sidon",
+        "CC BY-NC 4.0（MT-Sidon）：仅限非商业用途，须署名；配套 Nemotron-3-Diarization 为 OpenMDW-1.1。"
     ),
 }
 

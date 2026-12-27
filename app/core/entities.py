@@ -107,6 +107,7 @@ class TranslatorServiceEnum(Enum):
     BING = "微软翻译"
     GOOGLE = "谷歌翻译"
     SAKANA = "Sakana 翻译 ✨"
+    CRISP_ASR = "CrispASR 本地翻译"
 
 
 class VadMethodEnum(Enum):
@@ -544,6 +545,13 @@ class TranscribeConfig:
     crisp_asr_alignment_mode: str = "default"
     crisp_asr_aligner: str = "qwen3-forced-aligner"
     crisp_asr_word_timestamps: bool = False
+    crisp_asr_separation_backend: str = "none"
+    crisp_asr_hotwords: str = ""
+    crisp_asr_hotwords_boost: float = 0.0
+    crisp_asr_transcript_mode: str = "verbatim"
+    crisp_asr_no_speaker_labels: bool = False
+    crisp_asr_frequency_penalty: float = 0.0
+    crisp_asr_chunk_seconds: int = 0
 
 
 @dataclass
@@ -575,6 +583,9 @@ class SubtitleConfig:
     subtitle_style: Optional[str] = None
     need_remove_punctuation: bool = False
     custom_prompt_text: Optional[str] = None
+    crisp_asr_translate_model: str = "hy-mt2"
+    crisp_asr_engine_flavor: str = "auto"
+    crisp_asr_use_gpu: bool = True
 
 
 @dataclass

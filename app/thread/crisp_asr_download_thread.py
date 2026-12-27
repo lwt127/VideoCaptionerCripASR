@@ -20,10 +20,10 @@ from app.core.bk_asr.crisp_asr_catalog import CRISP_ASR_REPO
 from app.core.utils.logger import setup_logger
 
 logger = setup_logger("crisp_asr_download")
-CRISP_ASR_PINNED_TAG = "v0.8.34"
+CRISP_ASR_PINNED_TAG = "v0.8.61"
 WINDOWS_ASSETS = {
     flavor: f"crispasr-windows-x86_64-{flavor}.zip"
-    for flavor in ("cpu", "cpu-legacy", "cuda", "cuda13", "vulkan")
+    for flavor in ("cpu", "cpu-legacy", "cuda", "cuda126", "cuda13", "vulkan")
 }
 _INSTALL_LOCK = threading.Lock()
 
@@ -72,10 +72,10 @@ def validate_engine(exe, flavor):
         raise RuntimeError("下载引擎版本与固定版本不一致")
     backend_match = re.search(r"ggml backends\s*:\s*([^\r\n]+)", output, re.I)
     backends = {x.strip() for x in backend_match.group(1).lower().split(",")} if backend_match else set()
-    required = "cuda" if flavor in ("cuda", "cuda13") else "vulkan" if flavor == "vulkan" else "cpu"
+    required = "cuda" if flavor in ("cuda", "cuda126", "cuda13") else "vulkan" if flavor == "vulkan" else "cpu"
     if required not in backends or (flavor.startswith("cpu") and backends != {"cpu"}):
         raise RuntimeError(f"引擎未包含所选后端: {flavor}")
-    if flavor in ("cuda", "cuda13"):
+    if flavor in ("cuda", "cuda126", "cuda13"):
         major = "13" if flavor == "cuda13" else "12"
         if not re.search(rf"cuda runtime ABI\s*:\s*{major}\b", output, re.I):
             raise RuntimeError(f"CUDA runtime ABI 与所选版本不一致: {flavor}")
@@ -96,7 +96,7 @@ def _install_archive(archive, target, flavor):
         exe = _find_exe(root)
         if exe is None:
             raise RuntimeError("压缩包中没有 crispasr 可执行文件")
-        if flavor in ("cuda", "cuda13"):
+        if flavor in ("cuda", "cuda126", "cuda13"):
             major = "13" if flavor == "cuda13" else "12"
             required_files = ["ggml-cuda.dll", f"cudart64_{major}.dll",
                               f"cublas64_{major}.dll", f"cublasLt64_{major}.dll"]

@@ -137,7 +137,7 @@ class LicenseTests(unittest.TestCase):
         for backend, model, keys in (
             ("paraformer", "auto", (key,)),
             ("sensevoice", "sensevoice-small-q8_0.gguf", (key,)),
-            ("sensevoice", "auto", (key.replace("0.8.34", "0.8.25"),)),
+            ("sensevoice", "auto", (key.replace("0.8.61", "0.8.34"),)),
             ("sensevoice", "auto", ("all",)),
             ("sensevoice", "auto", key),
         ):

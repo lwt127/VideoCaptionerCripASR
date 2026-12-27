@@ -14,13 +14,17 @@ from PyQt5.QtWidgets import QApplication
 from app.common.config import Language, LanguageSerializer, cfg
 from app.common.i18n import SupplementalTranslator, locale_key, ui_text
 from app.core.bk_asr.crisp_asr_catalog import (
-    CRISP_ASR_BACKENDS, CRISP_ASR_LID_METHODS, CRISP_ASR_VAD_METHODS,
+    CRISP_ASR_BACKENDS, CRISP_ASR_LID_METHODS, CRISP_ASR_TRANSLATION_BACKENDS, CRISP_ASR_VAD_METHODS,
     get_language_codes, model_id, normalize_selection, resolve_model,
     resolve_lid_method, resolve_vad_method,
 )
-from app.core.bk_asr.crisp_asr_options import ENGINE_FLAVORS, ALIGNMENT_MODES, ALIGNERS
+from app.core.bk_asr.crisp_asr_options import (
+    ALIGNERS, ALIGNMENT_MODES, CHUNK_SECONDS_OPTIONS, ENGINE_FLAVORS,
+    FREQUENCY_PENALTY_OPTIONS, HOTWORDS_BOOST_OPTIONS, SEPARATION_BACKENDS,
+    TRANSCRIPT_MODES,
+)
 from app.core.bk_asr.crisp_asr_licenses import MODEL_LICENSES
-from app.core.entities import TranscribeConfig, TranscribeModelEnum
+from app.core.entities import TranscribeConfig, TranscribeModelEnum, TranslatorServiceEnum
 
 RESOURCE = Path(__file__).resolve().parents[1] / "resource/translations/supplemental_ui.json"
 
@@ -110,12 +114,18 @@ class TranslationTests(unittest.TestCase):
     def test_resources_cover_all_dynamic_labels(self):
         messages = json.loads(RESOURCE.read_text(encoding="utf-8"))
         sources = set(ENGINE_FLAVORS.values()) | set(ALIGNMENT_MODES.values())
+        sources.update(SEPARATION_BACKENDS.values())
+        sources.update(TRANSCRIPT_MODES.values())
+        sources.update(HOTWORDS_BOOST_OPTIONS.values())
+        sources.update(FREQUENCY_PENALTY_OPTIONS.values())
+        sources.update(CHUNK_SECONDS_OPTIONS.values())
         sources.update(m["label"] for m in ALIGNERS.values())
         sources.update(m.notice for m in MODEL_LICENSES.values())
         for group in CRISP_ASR_BACKENDS:
             sources.add(group["label"])
             sources.update(m["label"] for m in group["models"])
-        sources.update(m["label"] for m in CRISP_ASR_LID_METHODS + CRISP_ASR_VAD_METHODS)
+        sources.update(m["label"] for m in CRISP_ASR_LID_METHODS + CRISP_ASR_VAD_METHODS + CRISP_ASR_TRANSLATION_BACKENDS)
+        sources.add(TranslatorServiceEnum.CRISP_ASR.value)
         for locale in ("en_US", "zh_TW"):
             self.assertFalse(sources - messages[locale].keys(), sources - messages[locale].keys())
 

@@ -26,6 +26,8 @@ from app.components.EditComboBoxSettingCard import EditComboBoxSettingCard
 from app.components.LineEditSettingCard import LineEditSettingCard
 from app.config import AUTHOR, FEEDBACK_URL, HELP_URL, RELEASE_URL, VERSION, YEAR
 from app.core.entities import LLMServiceEnum, TranscribeModelEnum, TranslatorServiceEnum
+from app.core.bk_asr.crisp_asr_catalog import CRISP_ASR_TRANSLATION_BACKENDS
+from app.components.CrispASRSettingWidget import ComboSettingCard
 from app.core.subtitle_processor.llm_client import (
     GEMINI_DEFAULT_BASE,
     GEMINI_DEFAULT_MODELS,
@@ -502,6 +504,17 @@ class SettingInterface(ScrollArea):
             self.translate_serviceGroup,
         )
 
+        # CrispASR 本地翻译模型
+        self.crispAsrTranslateModelCard = ComboSettingCard(
+            cfg.crisp_asr_translate_model,
+            FIF.DOWNLOAD,
+            self.tr("CrispASR 本地翻译模型"),
+            self.tr("选择离线翻译模型（首次使用自动下载到本地缓存）"),
+            [(m["backend"], m["label"]) for m in CRISP_ASR_TRANSLATION_BACKENDS],
+            self.translate_serviceGroup,
+        )
+        self.crispAsrTranslateModelCard.comboBox.setMinimumWidth(260)
+
         # 批处理大小配置
         self.batchSizeCard = RangeSettingCard(
             cfg.batch_size,
@@ -526,6 +539,7 @@ class SettingInterface(ScrollArea):
         self.translate_serviceGroup.addSettingCard(self.translatorServiceCard)
         self.translate_serviceGroup.addSettingCard(self.needReflectTranslateCard)
         self.translate_serviceGroup.addSettingCard(self.deeplxEndpointCard)
+        self.translate_serviceGroup.addSettingCard(self.crispAsrTranslateModelCard)
         self.translate_serviceGroup.addSettingCard(self.batchSizeCard)
         self.translate_serviceGroup.addSettingCard(self.threadNumCard)
 
@@ -845,8 +859,9 @@ class SettingInterface(ScrollArea):
             self.batchSizeCard,
         ]
         deeplx_cards = [self.deeplxEndpointCard]
+        crisp_asr_cards = [self.crispAsrTranslateModelCard]
 
-        all_cards = openai_cards + deeplx_cards
+        all_cards = openai_cards + deeplx_cards + crisp_asr_cards
         for card in all_cards:
             card.setVisible(False)
 
@@ -863,6 +878,9 @@ class SettingInterface(ScrollArea):
                 card.setVisible(True)
         elif service_value in [TranslatorServiceEnum.OPENAI.value]:
             for card in openai_cards:
+                card.setVisible(True)
+        elif service_value in [TranslatorServiceEnum.CRISP_ASR.value]:
+            for card in crisp_asr_cards:
                 card.setVisible(True)
 
         # 更新布局
