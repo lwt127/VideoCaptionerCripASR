@@ -149,6 +149,8 @@ class CrispASR(BaseASR):
         no_speaker_labels: bool = False,
         frequency_penalty: float = 0.0,
         chunk_seconds: int = 0,
+        jav_mode: bool = False,
+        jav_filter_vocalisations: bool = True,
     ):
         super().__init__(audio_path, False)
         assert os.path.exists(audio_path), f"音频文件 {audio_path} 不存在"
@@ -208,8 +210,16 @@ class CrispASR(BaseASR):
         self.no_speaker_labels = bool(no_speaker_labels)
         self.frequency_penalty = float(frequency_penalty or 0.0)
         self.chunk_seconds = int(chunk_seconds or 0)
+        self.jav_mode = bool(jav_mode)
+        self.jav_filter_vocalisations = bool(jav_filter_vocalisations)
+        if self.jav_mode:
+            self.language = "ja"
+            self.word_timestamps = False
+            self.need_word_time_stamp = False
+            self.alignment_mode = "native"
+            self.frequency_penalty = max(self.frequency_penalty, 0.2)
         self._alignment_args = alignment_args(
-            alignment_mode, aligner, language, self.word_timestamps
+            self.alignment_mode, self.aligner, self.language, self.word_timestamps
         )
         self._custom_engine = crisp_asr_path is not None
         self.process = None
@@ -269,16 +279,14 @@ class CrispASR(BaseASR):
 
     def _make_segments(self, resp_data: str) -> list[ASRDataSeg]:
         asr_data = ASRData.from_srt(resp_data)
-        # 过滤掉纯音乐/音效标记
+        # 仅过滤纯音乐/音效标记整行，避免误删 "(Speaker 1) ..." / "[S01] ..." 等带说话人前缀的对白
+        pure_tag_re = re.compile(
+            r"^(?:\[[^\]]+\]|\([^)]+\)|【[^】]+】|（[^）]+）)$"
+        )
         filtered_segments = []
         for seg in asr_data.segments:
             text = seg.text.strip()
-            if not (
-                text.startswith("【")
-                or text.startswith("[")
-                or text.startswith("(")
-                or text.startswith("（")
-            ):
+            if not pure_tag_re.match(text):
                 filtered_segments.append(seg)
         return filtered_segments
 
@@ -347,8 +355,8 @@ class CrispASR(BaseASR):
         if self.backend == "cohere_v2" and self.transcript_mode != "verbatim":
             params.extend(["--transcript-mode", self.transcript_mode])
 
-        # 隐藏说话人标签
-        if self.no_speaker_labels:
+        # 隐藏说话人标签（JAV 模式需保留 ASR 原始说话人标签用于双人合并与喘息判定，后处理再移除）
+        if self.no_speaker_labels and not self.jav_mode:
             params.append("--no-speaker-labels")
 
         # 防重复惩罚
@@ -832,6 +840,7 @@ class CrispASR(BaseASR):
             f"-{self.alignment_mode}-{self.aligner}-{self.engine_flavor}-{self.use_gpu}"
             f"-{self.separation_backend}-{self.transcript_mode}-{self.no_speaker_labels}"
             f"-{self.hotwords}-{self.hotwords_boost:g}-{self.frequency_penalty:g}-{self.chunk_seconds}"
+            f"-jav{int(self.jav_mode)}-fv{int(self.jav_filter_vocalisations)}"
         )
 
     def get_audio_duration(self, filepath: str) -> int:

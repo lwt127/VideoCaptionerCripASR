@@ -20,8 +20,8 @@ from app.core.bk_asr.crisp_asr_catalog import (
 )
 from app.core.bk_asr.crisp_asr_options import (
     ALIGNERS, ALIGNMENT_MODES, CHUNK_SECONDS_OPTIONS, ENGINE_FLAVORS,
-    FREQUENCY_PENALTY_OPTIONS, HOTWORDS_BOOST_OPTIONS, SEPARATION_BACKENDS,
-    TRANSCRIPT_MODES,
+    FREQUENCY_PENALTY_OPTIONS, HOTWORDS_BOOST_OPTIONS, JAV_TRANSLATION_STYLES,
+    SEPARATION_BACKENDS, TRANSCRIPT_MODES,
 )
 from app.core.bk_asr.crisp_asr_licenses import MODEL_LICENSES
 from app.core.entities import TranscribeConfig, TranscribeModelEnum, TranslatorServiceEnum
@@ -116,6 +116,7 @@ class TranslationTests(unittest.TestCase):
         sources = set(ENGINE_FLAVORS.values()) | set(ALIGNMENT_MODES.values())
         sources.update(SEPARATION_BACKENDS.values())
         sources.update(TRANSCRIPT_MODES.values())
+        sources.update(JAV_TRANSLATION_STYLES.values())
         sources.update(HOTWORDS_BOOST_OPTIONS.values())
         sources.update(FREQUENCY_PENALTY_OPTIONS.values())
         sources.update(CHUNK_SECONDS_OPTIONS.values())

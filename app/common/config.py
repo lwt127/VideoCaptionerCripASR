@@ -208,6 +208,11 @@ class Config(QConfig):
     crisp_asr_no_speaker_labels = ConfigItem("CrispASR", "NoSpeakerLabels", False, BoolValidator())
     crisp_asr_frequency_penalty = ConfigItem("CrispASR", "FrequencyPenalty", "0")
     crisp_asr_chunk_seconds = ConfigItem("CrispASR", "ChunkSeconds", "0")
+    crisp_asr_jav_mode = ConfigItem("CrispASR", "JavMode", False, BoolValidator())
+    crisp_asr_jav_filter_vocalisations = ConfigItem(
+        "CrispASR", "JavFilterVocalisations", True, BoolValidator()
+    )
+    crisp_asr_jav_translation_style = ConfigItem("CrispASR", "JavTranslationStyle", "natural")
 
     # ------------------- Faster Whisper 配置 -------------------
     faster_whisper_program = ConfigItem(

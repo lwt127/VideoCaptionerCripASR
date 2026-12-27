@@ -15,6 +15,7 @@ from app.core.entities import (
     SynthesisConfig,
     SynthesisTask,
     TranscribeConfig,
+    TranscribeModelEnum,
     TranscribeTask,
     TranscriptAndSubtitleTask,
 )
@@ -80,9 +81,16 @@ class TaskFactory:
             except (TypeError, ValueError):
                 return default
 
+        is_jav_mode = (
+            cfg.transcribe_model.value == TranscribeModelEnum.CRISP_ASR
+            and bool(cfg.crisp_asr_jav_mode.value)
+        )
+        if is_jav_mode:
+            need_word_time_stamp = False
+
         config = TranscribeConfig(
             transcribe_model=cfg.transcribe_model.value,
-            transcribe_language=LANGUAGES[cfg.transcribe_language.value.value],
+            transcribe_language="ja" if is_jav_mode else LANGUAGES[cfg.transcribe_language.value.value],
             use_asr_cache=cfg.use_asr_cache.value,
             need_word_time_stamp=need_word_time_stamp,
             # Whisper Cpp 配置
@@ -105,6 +113,8 @@ class TaskFactory:
             crisp_asr_no_speaker_labels=cfg.crisp_asr_no_speaker_labels.value,
             crisp_asr_frequency_penalty=_safe_float(cfg.crisp_asr_frequency_penalty.value, 0.0),
             crisp_asr_chunk_seconds=_safe_int(cfg.crisp_asr_chunk_seconds.value, 0),
+            crisp_asr_jav_mode=cfg.crisp_asr_jav_mode.value,
+            crisp_asr_jav_filter_vocalisations=cfg.crisp_asr_jav_filter_vocalisations.value,
             crisp_asr_license_acceptances=tuple(
                 cfg.crisp_asr_license_acceptances.value
                 if isinstance(cfg.crisp_asr_license_acceptances.value, list) else []
@@ -211,6 +221,10 @@ class TaskFactory:
             api_key = ""
             llm_model = ""
 
+        is_jav_mode = (
+            cfg.transcribe_model.value == TranscribeModelEnum.CRISP_ASR
+            and bool(cfg.crisp_asr_jav_mode.value)
+        )
         config = SubtitleConfig(
             # 翻译配置
             llm_service=current_service,
@@ -221,7 +235,7 @@ class TaskFactory:
             # 翻译服务
             translator_service=cfg.translator_service.value,
             # 源语言（转录语言，用于不支持自动检测的翻译服务，例如 Sakana Translate）
-            source_language=cfg.transcribe_language.value.value,
+            source_language="日本語" if is_jav_mode else cfg.transcribe_language.value.value,
             # 字幕处理
             split_type=split_type,
             need_reflect=cfg.need_reflect_translate.value,
@@ -237,7 +251,7 @@ class TaskFactory:
             # 字幕分割
             max_word_count_cjk=cfg.max_word_count_cjk.value,
             max_word_count_english=cfg.max_word_count_english.value,
-            need_split=cfg.need_split.value,
+            need_split=False if is_jav_mode else cfg.need_split.value,
             # 字幕翻译
             target_language=cfg.target_language.value.value,
             # 字幕优化
@@ -247,6 +261,8 @@ class TaskFactory:
             crisp_asr_translate_model=cfg.crisp_asr_translate_model.value,
             crisp_asr_engine_flavor=cfg.crisp_asr_engine_flavor.value,
             crisp_asr_use_gpu=cfg.crisp_asr_use_gpu.value,
+            jav_mode=is_jav_mode,
+            jav_translation_style=cfg.crisp_asr_jav_translation_style.value,
         )
 
         return SubtitleTask(

@@ -317,6 +317,12 @@ CRISP_ASR_BACKENDS = [
         "backend": "moss-diarize",
         "languages": _MULTI_50,
         "models": [
+            {
+                "label": "MOSS-Transcribe-Diarize-JA-NSFW (BF16 + mmproj, 日语 JAV 专用, ✨推荐✨)",
+                "value": "MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf",
+                "backend": "moss-ja-nsfw",
+                "languages": ["ja"],
+            },
             _auto("MOSS-Transcribe-Diarize 0.9B (自动下载, 含分人)", "moss-diarize"),
         ],
     },

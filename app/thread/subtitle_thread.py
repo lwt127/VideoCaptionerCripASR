@@ -163,14 +163,19 @@ class SubtitleThread(QThread):
 
             asr_data = ASRData.from_subtitle_file(subtitle_path)
 
-            # 1. 分割成字词级时间戳（对于非断句字幕且开启分割选项）
-            if subtitle_config.need_split and not asr_data.is_word_timestamp():
+            # 1. 分割成字词级时间戳（对于非断句字幕且开启分割选项；JAV 模式跳过）
+            if (
+                not subtitle_config.jav_mode
+                and subtitle_config.need_split
+                and not asr_data.is_word_timestamp()
+            ):
                 asr_data.split_to_word_segments()
 
             # 获取API配置，会先检查可用性（优先使用设置的API，其次使用自带的公益API）
+            need_llm_split = (not subtitle_config.jav_mode) and asr_data.is_word_timestamp()
             if (
                 subtitle_config.need_optimize
-                or asr_data.is_word_timestamp()
+                or need_llm_split
                 or (
                     (
                         subtitle_config.need_translate
@@ -194,8 +199,8 @@ class SubtitleThread(QThread):
                     os.environ["OPENAI_BASE_URL"] = subtitle_config.base_url
                     os.environ["OPENAI_API_KEY"] = subtitle_config.api_key
 
-            # 2. 重新断句（对于字词级字幕）
-            if asr_data.is_word_timestamp():
+            # 2. 重新断句（对于字词级字幕；JAV 模式已通过日文规则分句，跳过 LLM 分段）
+            if need_llm_split:
                 self.progress.emit(5, self.tr("字幕断句..."))
                 logger.info("正在字幕断句...")
                 splitter = SubtitleSplitter(
@@ -215,6 +220,15 @@ class SubtitleThread(QThread):
 
             # 3. 优化字幕
             custom_prompt = subtitle_config.custom_prompt_text
+            if subtitle_config.jav_mode:
+                from app.core.bk_asr.jav_subtitle_planner import (
+                    build_jav_translation_prompt,
+                )
+
+                custom_prompt = build_jav_translation_prompt(
+                    subtitle_config.jav_translation_style,
+                    custom_prompt or "",
+                )
             self.subtitle_length = len(asr_data.segments)
 
             if subtitle_config.need_optimize:

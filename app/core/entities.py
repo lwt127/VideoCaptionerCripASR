@@ -521,6 +521,8 @@ class TranscribeConfig:
     crisp_asr_vad_method: Optional[str] = None
     crisp_asr_lid_method: Optional[str] = None
     crisp_asr_use_gpu: bool = True
+    jav_mode: bool = False
+    jav_translation_style: str = "natural"
     crisp_asr_use_vad: bool = True
     # Whisper API 配置
     whisper_api_key: Optional[str] = None
@@ -552,6 +554,8 @@ class TranscribeConfig:
     crisp_asr_no_speaker_labels: bool = False
     crisp_asr_frequency_penalty: float = 0.0
     crisp_asr_chunk_seconds: int = 0
+    crisp_asr_jav_mode: bool = False
+    crisp_asr_jav_filter_vocalisations: bool = True
 
 
 @dataclass
@@ -586,6 +590,8 @@ class SubtitleConfig:
     crisp_asr_translate_model: str = "hy-mt2"
     crisp_asr_engine_flavor: str = "auto"
     crisp_asr_use_gpu: bool = True
+    jav_mode: bool = False
+    jav_translation_style: str = "natural"
 
 
 @dataclass

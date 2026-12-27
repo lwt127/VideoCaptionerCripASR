@@ -38,6 +38,12 @@ TRANSCRIPT_MODES = {
     "clean": "精简文本（Clean，去除冗余语气词）",
 }
 
+JAV_TRANSLATION_STYLES = {
+    "natural": "忠实口语（默认，自然还原对话）",
+    "erotic": "色气直白（更直接的成人向口语）",
+    "off": "关闭（不附加 JAV 翻译提示）",
+}
+
 HOTWORDS_BOOST_OPTIONS = {
     "0": "默认",
     "1.0": "轻度 (1.0)",

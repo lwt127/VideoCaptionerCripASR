@@ -125,7 +125,9 @@ class CatalogTests(unittest.TestCase):
             for model in group["models"]:
                 backend, value = resolve_model(group["label"], model["label"])
                 with self.subTest(backend=backend, value=value):
-                    if value == "auto":
+                    if backend == "moss-ja-nsfw":
+                        self.assertEqual(value, "MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf")
+                    elif value == "auto":
                         self.assertIn(backend, keys)
                     else:
                         self.assertTrue(value in keys or value in files or value in CRISP_ASR_HF_REPOS)

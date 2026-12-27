@@ -66,35 +66,54 @@ def transcribe(audio_path: str, config: TranscribeConfig, callback=None) -> ASRD
         backend, model = resolve_model(
             config.crisp_asr_backend or "", config.crisp_asr_model or ""
         )
-        vad_method = resolve_vad_method(config.crisp_asr_vad_method or "")
-        lid_method = None
-        if config.transcribe_language == "auto" and needs_lid_pre_step(
-            config.crisp_asr_backend or "", config.crisp_asr_model or ""
-        ):
-            lid_method = resolve_lid_method(config.crisp_asr_lid_method or "")
-        asr_args.update(
-            {
-                "language": config.transcribe_language,
-                "backend": backend,
-                "model": model,
-                "vad_method": vad_method,
-                "lid_method": lid_method,
-                "use_gpu": config.crisp_asr_use_gpu,
-                "use_vad": config.crisp_asr_use_vad,
-                "license_acceptances": config.crisp_asr_license_acceptances,
-                "engine_flavor": config.crisp_asr_engine_flavor,
-                "alignment_mode": config.crisp_asr_alignment_mode,
-                "aligner": config.crisp_asr_aligner,
-                "word_timestamps": config.crisp_asr_word_timestamps,
-                "separation_backend": config.crisp_asr_separation_backend,
-                "hotwords": config.crisp_asr_hotwords,
-                "hotwords_boost": config.crisp_asr_hotwords_boost,
-                "transcript_mode": config.crisp_asr_transcript_mode,
-                "no_speaker_labels": config.crisp_asr_no_speaker_labels,
-                "frequency_penalty": config.crisp_asr_frequency_penalty,
-                "chunk_seconds": config.crisp_asr_chunk_seconds,
-            }
-        )
+        if backend == "moss-ja-nsfw":
+            from app.core.bk_asr.moss_ja_nsfw import MossJaNsfwASR
+
+            asr_class = MossJaNsfwASR
+            asr_args.update(
+                {
+                    "hotwords": config.crisp_asr_hotwords,
+                    "use_gpu": config.crisp_asr_use_gpu,
+                    "engine_flavor": config.crisp_asr_engine_flavor,
+                    "separation_backend": config.crisp_asr_separation_backend,
+                    "license_acceptances": config.crisp_asr_license_acceptances,
+                    "no_speaker_labels": config.crisp_asr_no_speaker_labels,
+                    "jav_mode": config.crisp_asr_jav_mode,
+                    "jav_filter_vocalisations": config.crisp_asr_jav_filter_vocalisations,
+                }
+            )
+        else:
+            vad_method = resolve_vad_method(config.crisp_asr_vad_method or "")
+            lid_method = None
+            if config.transcribe_language == "auto" and needs_lid_pre_step(
+                config.crisp_asr_backend or "", config.crisp_asr_model or ""
+            ):
+                lid_method = resolve_lid_method(config.crisp_asr_lid_method or "")
+            asr_args.update(
+                {
+                    "language": config.transcribe_language,
+                    "backend": backend,
+                    "model": model,
+                    "vad_method": vad_method,
+                    "lid_method": lid_method,
+                    "use_gpu": config.crisp_asr_use_gpu,
+                    "use_vad": config.crisp_asr_use_vad,
+                    "license_acceptances": config.crisp_asr_license_acceptances,
+                    "engine_flavor": config.crisp_asr_engine_flavor,
+                    "alignment_mode": config.crisp_asr_alignment_mode,
+                    "aligner": config.crisp_asr_aligner,
+                    "word_timestamps": config.crisp_asr_word_timestamps,
+                    "separation_backend": config.crisp_asr_separation_backend,
+                    "hotwords": config.crisp_asr_hotwords,
+                    "hotwords_boost": config.crisp_asr_hotwords_boost,
+                    "transcript_mode": config.crisp_asr_transcript_mode,
+                    "no_speaker_labels": config.crisp_asr_no_speaker_labels,
+                    "frequency_penalty": config.crisp_asr_frequency_penalty,
+                    "chunk_seconds": config.crisp_asr_chunk_seconds,
+                    "jav_mode": config.crisp_asr_jav_mode,
+                    "jav_filter_vocalisations": config.crisp_asr_jav_filter_vocalisations,
+                }
+            )
     elif config.transcribe_model == TranscribeModelEnum.WHISPER_API:
         asr_args.update(
             {
@@ -126,6 +145,20 @@ def transcribe(audio_path: str, config: TranscribeConfig, callback=None) -> ASRD
     asr = asr_class(audio_path, **asr_args)
 
     asr_data = asr.run(callback=callback)
+
+    is_jav_mode = (
+        config.transcribe_model == TranscribeModelEnum.CRISP_ASR
+        and bool(config.crisp_asr_jav_mode)
+    )
+    if is_jav_mode:
+        from app.core.bk_asr.jav_subtitle_planner import plan_jav_asr_data
+
+        asr_data = plan_jav_asr_data(
+            asr_data,
+            filter_vocalisations=config.crisp_asr_jav_filter_vocalisations,
+            keep_speaker_labels=False,
+        )
+        return asr_data
 
     # 优化字幕显示时间 #161
     preserve_word_timing = config.need_word_time_stamp or (

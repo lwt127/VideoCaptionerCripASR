@@ -179,7 +179,8 @@ _agy_workspace_dir: Optional[str] = None
 
 _agy_models_lock = threading.Lock()
 _agy_models_cache: tuple[float, list[str]] = (0.0, [])
-_AGY_MODELS_CACHE_TTL = 60.0
+_AGY_MODELS_CACHE_TTL = 300.0
+_AGY_MODELS_TIMEOUT = float(os.environ.get("ANTIGRAVITY_MODELS_TIMEOUT", "120"))
 
 
 def find_agy_executable() -> str:
@@ -344,7 +345,7 @@ def _run_single_antigravity_turn(
 def run_antigravity_completion(
     model: str,
     prompt: str,
-    timeout: float = 60,
+    timeout: float = 120,
     max_retries: int = 2,
 ) -> str:
     agy_path = find_agy_executable()
@@ -387,7 +388,7 @@ def list_antigravity_models(use_cache: bool = True) -> list[str]:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=30,
+        timeout=_AGY_MODELS_TIMEOUT,
         **_get_subprocess_kwargs(),
     )
     if proc.returncode != 0:

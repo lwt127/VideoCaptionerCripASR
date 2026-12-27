@@ -6,6 +6,7 @@ from qfluentwidgets import ComboBox, ComboBoxSettingCard
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import (
     HyperlinkCard,
+    InfoBar,
     PushSettingCard,
     SettingCard,
     SettingCardGroup,
@@ -36,6 +37,7 @@ from app.core.bk_asr.crisp_asr_options import (
     ENGINE_FLAVORS,
     FREQUENCY_PENALTY_OPTIONS,
     HOTWORDS_BOOST_OPTIONS,
+    JAV_TRANSLATION_STYLES,
     SEPARATION_BACKENDS,
     TRANSCRIPT_MODES,
 )
@@ -224,6 +226,37 @@ class CrispASRSettingWidget(QWidget):
         # ---------------- CrispASR 设置组 ----------------
         self.setting_group = SettingCardGroup(self.tr("CrispASR 设置"), self)
 
+        # 日文 JAV 专用模式
+        self.jav_mode_card = SwitchSettingCard(
+            FIF.VIDEO,
+            self.tr("日文 JAV 专用模式"),
+            self.tr("专为日语 JAV 优化：锁定日语、改用日文规则分句 + 双人对话合并 + 跳过 LLM 分段与强制对齐"),
+            cfg.crisp_asr_jav_mode,
+            self.setting_group,
+        )
+        self.jav_preset_card = PushSettingCard(
+            self.tr("套用推荐配置"),
+            FIF.PLAY,
+            self.tr("一键套用 JAV 推荐配置"),
+            self.tr("自动设为 MOSS-Transcribe-Diarize-JA-NSFW (BF16 + mmproj) + 日语 + 原生时间戳 + 过滤喘息"),
+            parent=self.setting_group,
+        )
+        self.jav_preset_card.clicked.connect(self._apply_jav_preset)
+        self.jav_filter_vocalisations_card = SwitchSettingCard(
+            FIF.FILTER,
+            self.tr("过滤纯喘息 / 语气词"),
+            self.tr("移除连续纯喘息刷屏（保留疑问句、笑声与正常应答）"),
+            cfg.crisp_asr_jav_filter_vocalisations,
+            self.setting_group,
+        )
+        self.jav_style_card = KeyedComboSettingCard(
+            cfg.crisp_asr_jav_translation_style,
+            self.tr("JAV 翻译风格提示"),
+            self.tr("翻译时附加的日语成人对话口吻提示（可选择关闭）"),
+            JAV_TRANSLATION_STYLES,
+            self.setting_group,
+        )
+
         # 后端引擎选择（识别架构）
         self.backend_card = ComboSettingCard(
             cfg.crisp_asr_backend,
@@ -373,6 +406,10 @@ class CrispASRSettingWidget(QWidget):
         )
 
         # 添加卡片
+        self.setting_group.addSettingCard(self.jav_mode_card)
+        self.setting_group.addSettingCard(self.jav_preset_card)
+        self.setting_group.addSettingCard(self.jav_filter_vocalisations_card)
+        self.setting_group.addSettingCard(self.jav_style_card)
         self.setting_group.addSettingCard(self.backend_card)
         self.setting_group.addSettingCard(self.model_card)
         self.setting_group.addSettingCard(self.license_card)
@@ -408,6 +445,7 @@ class CrispASRSettingWidget(QWidget):
         self.vad_method_card.comboBox.setMinimumWidth(260)
         self.separation_card.comboBox.setMinimumWidth(260)
         self.transcript_mode_card.comboBox.setMinimumWidth(240)
+        self.jav_style_card.comboBox.setMinimumWidth(260)
 
         self.scrollArea.setWidget(self.container)
         self.scrollArea.setWidgetResizable(True)
@@ -424,6 +462,7 @@ class CrispASRSettingWidget(QWidget):
         self._on_vad_toggled(cfg.crisp_asr_use_vad.value)
         self._on_alignment_changed(cfg.crisp_asr_alignment_mode.value)
         self._on_flavor_changed(cfg.crisp_asr_engine_flavor.value)
+        self._on_jav_mode_toggled(cfg.crisp_asr_jav_mode.value)
 
     def _connect_signals(self):
         """连接信号"""
@@ -440,6 +479,7 @@ class CrispASRSettingWidget(QWidget):
         self.alignment_card.changed.connect(self._on_alignment_changed)
         self.flavor_card.changed.connect(self._on_flavor_changed)
         self.separation_card.changed.connect(self._on_separation_changed)
+        self.jav_mode_card.checkedChanged.connect(self._on_jav_mode_toggled)
 
     def _on_backend_changed(self, backend_label: str):
         """后端切换：刷新模型列表 + 语言列表（模型列表刷新会触发 _on_model_changed，
@@ -547,7 +587,66 @@ class CrispASRSettingWidget(QWidget):
         )
 
     def _on_alignment_changed(self, mode):
-        self.aligner_card.setEnabled(mode in ("fallback", "force"))
+        jav_on = bool(cfg.crisp_asr_jav_mode.value)
+        self.aligner_card.setEnabled((not jav_on) and mode in ("fallback", "force"))
+
+    def _on_jav_mode_toggled(self, checked: bool):
+        checked = bool(checked)
+        self.jav_filter_vocalisations_card.setEnabled(checked)
+        self.jav_style_card.setEnabled(checked)
+        self.alignment_card.setEnabled(not checked)
+        self.word_card.setEnabled(not checked)
+        self.aligner_card.setEnabled(
+            (not checked) and cfg.crisp_asr_alignment_mode.value in ("fallback", "force")
+        )
+
+    @staticmethod
+    def _select_combo_data(combo, value):
+        idx = combo.findData(value)
+        if idx >= 0:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(idx)
+            combo.blockSignals(False)
+
+    def _apply_jav_preset(self):
+        cfg.set(cfg.crisp_asr_jav_mode, True)
+        cfg.set(cfg.crisp_asr_jav_filter_vocalisations, True)
+        cfg.set(cfg.crisp_asr_backend, "moss-diarize")
+        cfg.set(cfg.crisp_asr_model, "moss-ja-nsfw::MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf")
+        cfg.set(cfg.transcribe_language, TranscribeLanguageEnum.JAPANESE)
+        cfg.set(cfg.crisp_asr_use_vad, True)
+        cfg.set(cfg.crisp_asr_vad_method, "firered")
+        cfg.set(cfg.crisp_asr_separation_backend, "none")
+        cfg.set(cfg.crisp_asr_alignment_mode, "native")
+        cfg.set(cfg.crisp_asr_word_timestamps, False)
+        cfg.set(cfg.crisp_asr_frequency_penalty, "0.2")
+
+        self.jav_mode_card.setChecked(True)
+        self.jav_filter_vocalisations_card.setChecked(True)
+        self._select_combo_data(self.backend_card.comboBox, "moss-diarize")
+        self.model_card.set_items(model_options("moss-diarize"), keep_saved=True)
+        self._refresh_language_and_lid(
+            "moss-diarize",
+            "moss-ja-nsfw::MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf",
+            keep_saved=True,
+        )
+        self.vad_card.setChecked(True)
+        self._select_combo_data(self.vad_method_card.comboBox, "firered")
+        self._select_combo_data(self.separation_card.comboBox, "none")
+        self._select_combo_data(self.alignment_card.comboBox, "native")
+        self.word_card.setChecked(False)
+        self._select_combo_data(self.freq_penalty_card.comboBox, "0.2")
+        self._on_vad_toggled(True)
+        self._on_jav_mode_toggled(True)
+
+        parent_win = self.window()
+        if parent_win is not None and parent_win.isVisible():
+            InfoBar.success(
+                self.tr("已套用"),
+                self.tr("已切换至日文 JAV 推荐配置（MOSS-Transcribe-Diarize-JA-NSFW BF16 + mmproj + 日语）"),
+                parent=parent_win,
+                duration=3500,
+            )
 
     def _on_flavor_changed(self, flavor):
         self.gpu_card.setEnabled(flavor not in ("cpu", "cpu-legacy"))

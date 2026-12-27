@@ -1,10 +1,11 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from app.common.config import cfg
 from app.core.entities import LLMServiceEnum
+from app.core.subtitle_processor import llm_client
 from app.core.subtitle_processor.llm_client import (
     _AGY_AGENT_NAME,
     AntigravityChatCompletions,
@@ -116,22 +117,42 @@ class AntigravityLLMClientTest(unittest.TestCase):
             cfg.llm_service.value = prev_service
             cfg.antigravity_model.value = prev_model
 
+    def test_list_antigravity_models_uses_extended_timeout(self):
+        prev_cache = llm_client._agy_models_cache
+        try:
+            llm_client._agy_models_cache = (0.0, [])
+            models_proc = MagicMock(
+                returncode=0,
+                stdout="Fetching available models...\ngemini-helium-low\tGemini Helium (Low)\ngemini-helium-medium\tGemini Helium (Medium)\n",
+                stderr="",
+            )
+            with patch("app.core.subtitle_processor.llm_client.find_agy_executable", return_value="agy.exe"), \
+                 patch("app.core.subtitle_processor.llm_client.subprocess.run", return_value=models_proc) as mock_run:
+                models = list_antigravity_models(use_cache=False)
+            self.assertEqual(models, ["auto", "gemini-helium-low", "gemini-helium-medium"])
+            mock_run.assert_called_once()
+            self.assertEqual(mock_run.call_args.args[0], ["agy.exe", "models"])
+            self.assertGreaterEqual(mock_run.call_args.kwargs["timeout"], 90)
+        finally:
+            llm_client._agy_models_cache = prev_cache
+
     def test_live_list_models_and_completion(self):
         models = list_antigravity_models(use_cache=False)
         self.assertIn("auto", models)
         self.assertTrue(len(models) > 1)
 
-        is_success, msg, available_models = test_antigravity("auto", use_cache=True)
+        is_success, msg, available_models = test_antigravity("gemini-helium-medium", use_cache=True)
         self.assertTrue(is_success, f"Antigravity connection test failed: {msg}")
         self.assertIn("auto", available_models)
 
+        target_model = "gemini-helium-low" if "gemini-helium-low" in available_models else "auto"
         resp = AntigravityChatCompletions().create(
-            model="gemini-3.8-flash-low",
+            model=target_model,
             messages=[
                 {"role": "system", "content": "Output only the exact word PONG."},
                 {"role": "user", "content": "PING"},
             ],
-            timeout=30,
+            timeout=90,
         )
         self.assertIn("PONG", resp.choices[0].message.content.upper())
 
