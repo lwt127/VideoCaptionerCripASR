@@ -185,6 +185,8 @@ class SubtitleTableModel(QAbstractTableModel):
 
 class SubtitleInterface(QWidget):
     finished = pyqtSignal(str, str)
+    progress_updated = pyqtSignal(int, str)
+    error_occurred = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -486,11 +488,13 @@ class SubtitleInterface(QWidget):
         self.start_button.setEnabled(True)
         self.cancel_button.hide()  # 隐藏取消按钮
         self.progress_bar.error()
+        self.error_occurred.emit(str(error))
         InfoBar.error(self.tr("优化失败"), self.tr(error), duration=20000, parent=self)
 
     def on_subtitle_optimization_progress(self, value, status):
         self.progress_bar.setValue(value)
         self.status_label.setText(status)
+        self.progress_updated.emit(int(value), str(status))
 
     def update_data(self, data):
         self.model.update_data(data)

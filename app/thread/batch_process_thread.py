@@ -3,12 +3,14 @@ from typing import List, Dict, Optional
 from PyQt5.QtCore import QThread, pyqtSignal, Qt
 from pathlib import Path
 import queue
+import threading
 import time
 from functools import partial
 
 
 from app.core.task_factory import TaskFactory
 from app.core.entities import (
+    TranscribeModelEnum,
     TranscribeTask,
     SubtitleTask,
     TranscriptAndSubtitleTask,
@@ -45,9 +47,14 @@ class BatchProcessThread(QThread):
     def __init__(self):
         super().__init__()
         self.task_queue = queue.Queue()
+        self._pending_lock = threading.Lock()
+        self._pending_tasks: List[BatchTask] = []
         self.current_tasks: Dict[str, BatchTask] = {}
         # 并行任务数：从配置读取（默认 2），GPU 显存充足时可调高。
         self.max_concurrent_tasks = max(1, int(cfg.batch_concurrent_tasks.value))
+        # 本地 GPU 转录默认串行，防止多条 MOSS/CrispASR 进程同时抢占显存 OOM；
+        # 字幕优化/翻译阶段仍可并发至 max_concurrent_tasks。
+        self.serialize_gpu_asr: bool = True
         self.is_running = False
         self.factory = TaskFactory()
         self.threads = []  # 保存所有创建的线程
@@ -57,8 +64,46 @@ class BatchProcessThread(QThread):
         self.max_concurrent_tasks = max(1, int(value))
         logger.info(f"并行任务数设为: {self.max_concurrent_tasks}")
 
+    def set_serialize_gpu_asr(self, enabled: bool):
+        """设置是否将本地 GPU 转录任务串行执行。"""
+        self.serialize_gpu_asr = bool(enabled)
+        logger.info(f"本地 GPU 转录串行: {self.serialize_gpu_asr}")
+
+    def _task_needs_gpu_asr(self, task: BatchTask) -> bool:
+        if task.task_type == BatchTaskType.SUBTITLE:
+            return False
+        tcfg = getattr(task.transcribe_task, "transcribe_config", None)
+        if tcfg is not None:
+            if tcfg.transcribe_model == TranscribeModelEnum.CRISP_ASR:
+                return bool(tcfg.crisp_asr_use_gpu)
+            if tcfg.transcribe_model == TranscribeModelEnum.FASTER_WHISPER:
+                return str(tcfg.faster_whisper_device or "").lower() == "cuda"
+            return False
+        if cfg.transcribe_model.value == TranscribeModelEnum.CRISP_ASR:
+            return bool(cfg.crisp_asr_use_gpu.value)
+        if cfg.transcribe_model.value == TranscribeModelEnum.FASTER_WHISPER:
+            return str(cfg.faster_whisper_device.value or "").lower() == "cuda"
+        return False
+
+    def _pop_next_runnable_task(self) -> Optional[BatchTask]:
+        active_gpu_asr = sum(
+            1
+            for t in list(self.current_tasks.values())
+            if t.status == BatchTaskStatus.RUNNING
+            and isinstance(t.current_thread, TranscriptThread)
+            and self._task_needs_gpu_asr(t)
+        )
+        with self._pending_lock:
+            for idx, candidate in enumerate(self._pending_tasks):
+                if self.serialize_gpu_asr and self._task_needs_gpu_asr(candidate):
+                    if active_gpu_asr > 0:
+                        continue
+                return self._pending_tasks.pop(idx)
+        return None
+
     def add_task(self, task: BatchTask):
-        self.task_queue.put(task)
+        with self._pending_lock:
+            self._pending_tasks.append(task)
         self.current_tasks[task.file_path] = task
         if not self.isRunning():
             self.is_running = True
@@ -66,19 +111,18 @@ class BatchProcessThread(QThread):
 
     def run(self):
         while self.is_running:
-            # 检查是否有正在运行的任务数量是否达到上限
+            # 检查正在运行的任务数量是否达到上限
             running_tasks = sum(
                 1
-                for task in self.current_tasks.values()
+                for task in list(self.current_tasks.values())
                 if task.status == BatchTaskStatus.RUNNING
             )
 
             if running_tasks < self.max_concurrent_tasks:
-                try:
-                    # 非阻塞方式获取任务
-                    task = self.task_queue.get_nowait()
+                task = self._pop_next_runnable_task()
+                if task is not None:
                     self._process_task(task)
-                except queue.Empty:
+                else:
                     time.sleep(0.1)  # 避免CPU过度使用
             else:
                 time.sleep(0.1)
@@ -350,15 +394,16 @@ class BatchProcessThread(QThread):
             self.task_progress.emit(batch_task.file_path, progress_value, message)
 
     def stop_task(self, file_path: str):
+        with self._pending_lock:
+            self._pending_tasks = [
+                t for t in self._pending_tasks if t.file_path != file_path
+            ]
         if file_path in self.current_tasks:
             task = self.current_tasks[file_path]
             if task.current_thread:
                 if hasattr(task.current_thread, "stop"):
                     task.current_thread.stop()
             del self.current_tasks[file_path]
-            # 从队列中移除任务
-            with self.task_queue.mutex:
-                self.task_queue.queue.clear()
 
     def stop_all(self):
         self.is_running = False
@@ -369,6 +414,8 @@ class BatchProcessThread(QThread):
             thread.wait()  # 等待线程结束
         self.threads.clear()
         self.current_tasks.clear()
-        # 清空任务队列
+        # 清空待处理队列
+        with self._pending_lock:
+            self._pending_tasks.clear()
         with self.task_queue.mutex:
             self.task_queue.queue.clear()

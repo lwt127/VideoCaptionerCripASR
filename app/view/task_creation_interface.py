@@ -21,22 +21,25 @@ from qfluentwidgets import (
     InfoBar,
     InfoBarPosition,
     LineEdit,
+    PillPushButton,
     ProgressBar,
     ToolButton,
+    setFont,
 )
 
 from app.common.config import cfg
+from app.common.signal_bus import signalBus
 from app.config import APPDATA_PATH, ASSETS_PATH, VERSION
 from app.core.entities import (
     LLMServiceEnum,
     SupportedAudioFormats,
     SupportedVideoFormats,
+    TranscribeModelEnum,
+    TranslatorServiceEnum,
 )
 from app.thread.video_download_thread import VideoDownloadThread
 from app.view.log_window import LogWindow
-from app.components.DonateDialog import DonateDialog
 from app.components.LanguageSettingDialog import LanguageSettingDialog
-from app.core.entities import TranscribeModelEnum
 
 LOGO_PATH = ASSETS_PATH / "logo.png"
 
@@ -47,6 +50,8 @@ class TaskCreationInterface(QWidget):
     """
 
     finished = pyqtSignal(str)  # 该信号用于在任务创建完成后通知主窗口
+    open_settings_requested = pyqtSignal(str)  # 参数为设置页 tab route_key
+    open_transcription_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -64,10 +69,11 @@ class TaskCreationInterface(QWidget):
     def setup_ui(self):
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setObjectName("main_layout")
-        self.main_layout.setSpacing(50)
-        self.main_layout.addSpacing(120)
+        self.main_layout.setSpacing(28)
+        self.main_layout.addSpacing(60)
         self.setup_logo()
         self.setup_search_layout()
+        self.setup_summary_bar()
         self.setup_status_layout()
         self.setup_info_label()
 
@@ -132,7 +138,108 @@ class TaskCreationInterface(QWidget):
         self.search_layout.addWidget(self.start_button)
         self.search_layout.setSpacing(10)
         self.main_layout.addLayout(self.search_layout)
-        self.main_layout.addSpacing(100)
+        self.main_layout.addSpacing(4)
+
+    def _create_summary_chip(self, tooltip: str = "") -> PillPushButton:
+        chip = PillPushButton("", self)
+        chip.setCheckable(False)
+        chip.setFixedHeight(30)
+        setFont(chip, 11)
+        if tooltip:
+            chip.setToolTip(tooltip)
+        return chip
+
+    def setup_summary_bar(self):
+        self.summary_bar = QHBoxLayout()
+        self.summary_bar.setContentsMargins(40, 0, 40, 0)
+        self.summary_bar.setSpacing(10)
+        self.summary_bar.setAlignment(Qt.AlignCenter)
+
+        self.jav_chip = self._create_summary_chip(self.tr("点击快捷切换日文 JAV 专用模式"))
+        self.asr_chip = self._create_summary_chip(self.tr("点击跳转到转录模型设置"))
+        self.lang_chip = self._create_summary_chip(self.tr("点击跳转到语言与翻译设置"))
+        self.llm_chip = self._create_summary_chip(self.tr("点击跳转到 LLM 与翻译设置"))
+
+        self.summary_bar.addStretch(1)
+        for chip in (self.jav_chip, self.asr_chip, self.lang_chip, self.llm_chip):
+            self.summary_bar.addWidget(chip)
+        self.summary_bar.addStretch(1)
+        self.main_layout.addLayout(self.summary_bar)
+        self.main_layout.addSpacing(24)
+
+    def _active_llm_model_label(self) -> str:
+        svc = cfg.llm_service.value
+        mapping = {
+            LLMServiceEnum.OPENAI: cfg.openai_model,
+            LLMServiceEnum.GITHUB_COPILOT: cfg.github_copilot_model,
+            LLMServiceEnum.ANTIGRAVITY: cfg.antigravity_model,
+            LLMServiceEnum.SILICON_CLOUD: cfg.silicon_cloud_model,
+            LLMServiceEnum.DEEPSEEK: cfg.deepseek_model,
+            LLMServiceEnum.OLLAMA: cfg.ollama_model,
+            LLMServiceEnum.LM_STUDIO: cfg.lm_studio_model,
+            LLMServiceEnum.GEMINI: cfg.gemini_model,
+            LLMServiceEnum.CHATGLM: cfg.chatglm_model,
+            LLMServiceEnum.PUBLIC: cfg.public_model,
+        }
+        item = mapping.get(svc)
+        return str(item.value or "") if item is not None else ""
+
+    def refresh_config_summary(self):
+        """刷新首页配置摘要条显示。"""
+        is_crisp = cfg.transcribe_model.value == TranscribeModelEnum.CRISP_ASR
+        jav_on = is_crisp and bool(cfg.crisp_asr_jav_mode.value)
+        if jav_on:
+            self.jav_chip.setText(self.tr("JAV 模式: 开"))
+            self.jav_chip.setStyleSheet(
+                "QPushButton { background-color: #10B981; color: white; border-radius: 15px; padding: 0 12px; font-weight: bold; }"
+                "QPushButton:hover { background-color: #059669; }"
+            )
+        else:
+            self.jav_chip.setText(self.tr("JAV 模式: 关"))
+            self.jav_chip.setStyleSheet("")
+        self.jav_chip.setVisible(is_crisp)
+
+        if is_crisp:
+            model_raw = str(cfg.crisp_asr_model.value or "")
+            backend_raw = str(cfg.crisp_asr_backend.value or "")
+            if "moss-ja-nsfw" in model_raw or "MOSS-Transcribe-Diarize-JA-NSFW" in model_raw:
+                asr_name = "MOSS-JA-NSFW"
+            else:
+                asr_name = model_raw.split("::", 1)[-1] or backend_raw or "CrispASR"
+            if len(asr_name) > 24:
+                asr_name = asr_name[:22] + "…"
+            dev = "GPU" if cfg.crisp_asr_use_gpu.value else "CPU"
+            self.asr_chip.setText(self.tr("ASR: {0} ({1})").format(asr_name, dev))
+        else:
+            self.asr_chip.setText(
+                self.tr("ASR: {0}").format(self.tr(cfg.transcribe_model.value.value))
+            )
+
+        src_lang = self.tr(cfg.transcribe_language.value.value)
+        if cfg.need_translate.value:
+            dst_lang = self.tr(cfg.target_language.value.value)
+            self.lang_chip.setText(f"{src_lang} → {dst_lang}")
+        else:
+            self.lang_chip.setText(self.tr("{0} · 仅转录").format(src_lang))
+
+        if not cfg.need_translate.value and not cfg.need_optimize.value:
+            self.llm_chip.setText(self.tr("LLM: 已关闭"))
+        elif cfg.translator_service.value == TranslatorServiceEnum.CRISP_ASR:
+            local_m = str(cfg.crisp_asr_translate_model.value or "")
+            self.llm_chip.setText(self.tr("翻译: CrispASR 本地 ({0})").format(local_m))
+        else:
+            svc_name = str(cfg.llm_service.value.value)
+            model_name = self._active_llm_model_label()
+            if len(model_name) > 22:
+                model_name = model_name[:20] + "…"
+            label = f"{svc_name} · {model_name}" if model_name else svc_name
+            self.llm_chip.setText(self.tr("LLM: {0}").format(label))
+
+    def _on_jav_chip_clicked(self):
+        new_val = not bool(cfg.crisp_asr_jav_mode.value)
+        cfg.set(cfg.crisp_asr_jav_mode, new_val)
+        signalBus.config_summary_changed.emit()
+        self.refresh_config_summary()
 
     def setup_status_layout(self):
         self.status_layout = QVBoxLayout()
@@ -169,19 +276,6 @@ class TaskCreationInterface(QWidget):
         """
         )
 
-        # 创建捐助按钮
-        self.donate_button = HyperlinkButton(url="", text=self.tr("捐助"), parent=self)
-        self.donate_button.setStyleSheet(
-            self.donate_button.styleSheet()
-            + """
-            QPushButton {
-                font-size: 12px;
-                color: #2F8D63;
-                text-decoration: underline;
-            }
-        """
-        )
-
         # 添加版权信息标签
         self.info_label = BodyLabel(
             self.tr(f"©VideoCaptioner {VERSION} • By Weifeng"), self
@@ -193,7 +287,6 @@ class TaskCreationInterface(QWidget):
         bottom_layout.addStretch()
         bottom_layout.addWidget(self.info_label)
         bottom_layout.addWidget(self.log_button)
-        bottom_layout.addWidget(self.donate_button)
         bottom_layout.addStretch()
 
         self.main_layout.addStretch()
@@ -203,10 +296,33 @@ class TaskCreationInterface(QWidget):
         self.start_button.clicked.connect(self.on_start_clicked)
         self.search_input.textChanged.connect(self.on_search_input_changed)
         self.log_button.clicked.connect(self.show_log_window)
-        self.donate_button.clicked.connect(self.show_donate_dialog)
+
+        self.jav_chip.clicked.connect(self._on_jav_chip_clicked)
+        self.asr_chip.clicked.connect(self.open_transcription_requested.emit)
+        self.lang_chip.clicked.connect(
+            lambda: self.open_settings_requested.emit("llm_translate")
+        )
+        self.llm_chip.clicked.connect(
+            lambda: self.open_settings_requested.emit("llm_translate")
+        )
+
+        signalBus.config_summary_changed.connect(self.refresh_config_summary)
+        signalBus.transcription_model_changed.connect(
+            lambda _m: self.refresh_config_summary()
+        )
+        signalBus.target_language_changed.connect(
+            lambda _l: self.refresh_config_summary()
+        )
+        signalBus.subtitle_translation_changed.connect(
+            lambda _b: self.refresh_config_summary()
+        )
+        signalBus.subtitle_optimization_changed.connect(
+            lambda _b: self.refresh_config_summary()
+        )
 
     def setup_values(self):
         self.search_input.setText("")
+        self.refresh_config_summary()
         # 根据当前选择的LLM服务获取对应的配置
         current_service = cfg.llm_service.value
         if current_service == LLMServiceEnum.PUBLIC:
@@ -217,6 +333,10 @@ class TaskCreationInterface(QWidget):
                 parent=self,
                 position=InfoBarPosition.BOTTOM_RIGHT,
             )
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_config_summary()
 
     def on_start_clicked(self):
         if self.start_button._icon == FluentIcon.FOLDER:
@@ -389,11 +509,6 @@ class TaskCreationInterface(QWidget):
             self.log_window.show()
         else:
             self.log_window.activateWindow()
-
-    def show_donate_dialog(self):
-        """显示捐助窗口"""
-        donate_dialog = DonateDialog(self)
-        donate_dialog.exec_()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import ComboBox, ComboBoxSettingCard
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import (
+    ExpandGroupSettingCard,
     HyperlinkCard,
     InfoBar,
     PushSettingCard,
@@ -16,6 +17,7 @@ from qfluentwidgets import (
 
 from app.common.config import cfg
 from app.common.i18n import ui_text
+from app.common.signal_bus import signalBus
 from app.config import BIN_PATH
 from app.core.bk_asr.crisp_asr_catalog import (
     CRISP_ASR_PROJECT_URL,
@@ -223,8 +225,19 @@ class CrispASRSettingWidget(QWidget):
         self.container.setStyleSheet("QWidget{background: transparent}")
         self.containerLayout = QVBoxLayout(self.container)
 
-        # ---------------- CrispASR 设置组 ----------------
-        self.setting_group = SettingCardGroup(self.tr("CrispASR 设置"), self)
+        # ---------------- 分组：JAV 专用 / 核心 / 预处理 / 高级折叠 ----------------
+        self.jav_group = SettingCardGroup(self.tr("日文 JAV 专用模式"), self.container)
+        self.core_group = SettingCardGroup(self.tr("核心模型与语言"), self.container)
+        # 保留旧属性别名，兼容既有引用与测试
+        self.setting_group = self.core_group
+        self.preprocess_group = SettingCardGroup(self.tr("音频预处理"), self.container)
+        self.advanced_group = SettingCardGroup(self.tr("高级与引擎设置"), self.container)
+        self.advanced_expand_card = ExpandGroupSettingCard(
+            FIF.SETTING,
+            self.tr("高级解码、对齐与引擎选项"),
+            self.tr("展开调整 GPU/引擎版本、热词、对齐、防重复惩罚与分块长度"),
+            self.advanced_group,
+        )
 
         # 日文 JAV 专用模式
         self.jav_mode_card = SwitchSettingCard(
@@ -232,14 +245,14 @@ class CrispASRSettingWidget(QWidget):
             self.tr("日文 JAV 专用模式"),
             self.tr("专为日语 JAV 优化：锁定日语、改用日文规则分句 + 双人对话合并 + 跳过 LLM 分段与强制对齐"),
             cfg.crisp_asr_jav_mode,
-            self.setting_group,
+            self.jav_group,
         )
         self.jav_preset_card = PushSettingCard(
             self.tr("套用推荐配置"),
             FIF.PLAY,
             self.tr("一键套用 JAV 推荐配置"),
             self.tr("自动设为 MOSS-Transcribe-Diarize-JA-NSFW (BF16 + mmproj) + 日语 + 原生时间戳 + 过滤喘息"),
-            parent=self.setting_group,
+            parent=self.jav_group,
         )
         self.jav_preset_card.clicked.connect(self._apply_jav_preset)
         self.jav_filter_vocalisations_card = SwitchSettingCard(
@@ -247,14 +260,14 @@ class CrispASRSettingWidget(QWidget):
             self.tr("过滤纯喘息 / 语气词"),
             self.tr("移除连续纯喘息刷屏（保留疑问句、笑声与正常应答）"),
             cfg.crisp_asr_jav_filter_vocalisations,
-            self.setting_group,
+            self.jav_group,
         )
         self.jav_style_card = KeyedComboSettingCard(
             cfg.crisp_asr_jav_translation_style,
             self.tr("JAV 翻译风格提示"),
             self.tr("翻译时附加的日语成人对话口吻提示（可选择关闭）"),
             JAV_TRANSLATION_STYLES,
-            self.setting_group,
+            self.jav_group,
         )
 
         # 后端引擎选择（识别架构）
@@ -264,7 +277,7 @@ class CrispASRSettingWidget(QWidget):
             self.tr("后端引擎"),
             self.tr("选择 CrispASR 后端（识别架构）"),
             backend_options(),
-            self.setting_group,
+            self.core_group,
         )
 
         # 模型选择（随后端联动）
@@ -274,7 +287,7 @@ class CrispASRSettingWidget(QWidget):
             self.tr("模型"),
             self.tr("该后端可用的模型，标“自动下载”的会在首次运行时下载"),
             [],  # 初始为空，根据后端动态填充
-            self.setting_group,
+            self.core_group,
         )
 
         # 源语言（随后端/模型联动，仅展示该组合实际支持的语言子集）
@@ -284,7 +297,7 @@ class CrispASRSettingWidget(QWidget):
             self.tr("源语言"),
             self.tr("音视频中说话的语言；保留已保存的选择，可选项随所选模型变化"),
             [language.value for language in TranscribeLanguageEnum],
-            self.setting_group,
+            self.core_group,
         )
         self.language_card.comboBox.setMaxVisibleItems(6)
 
@@ -297,16 +310,17 @@ class CrispASRSettingWidget(QWidget):
                 "该后端无原生语种识别能力，需额外模型先检测语种再转录，默认 ECAPA"
             ),
             [(m["value"], m["label"]) for m in CRISP_ASR_LID_METHODS],
-            self.setting_group,
+            self.core_group,
         )
 
         # VAD 切片开关
+        self._default_vad_desc = self.tr("使用语音活动检测切分长音频，长视频强烈建议开启")
         self.vad_card = SwitchSettingCard(
             FIF.CHECKBOX,
             self.tr("VAD 切片"),
-            self.tr("使用语音活动检测切分长音频，长视频强烈建议开启"),
+            self._default_vad_desc,
             cfg.crisp_asr_use_vad,
-            self.setting_group,
+            self.preprocess_group,
         )
 
         # VAD 方法
@@ -319,7 +333,7 @@ class CrispASRSettingWidget(QWidget):
                 "Whisper-VAD ASMR 为实验性模型"
             ),
             [(m["value"], m["label"]) for m in CRISP_ASR_VAD_METHODS],
-            self.setting_group,
+            self.preprocess_group,
         )
 
         # 引擎状态 / 项目主页
@@ -335,92 +349,104 @@ class CrispASRSettingWidget(QWidget):
             FIF.GLOBE,
             self.tr("CrispASR 引擎"),
             engine_desc,
-            self.setting_group,
+            self.advanced_expand_card,
         )
 
         self.license_card = PushSettingCard(
             self.tr("查看并确认授权"), FIF.INFO, self.tr("模型授权"),
-            self.tr("部分模型需要明确同意授权条款后才能使用"), parent=self.setting_group,
+            self.tr("部分模型需要明确同意授权条款后才能使用"), parent=self.core_group,
         )
         self.license_card.clicked.connect(self._confirm_license)
 
         self.gpu_card = SwitchSettingCard(
             FIF.CHECKBOX, self.tr("GPU 加速"),
             self.tr("关闭时改用 CPU-only 引擎（包括对齐）；CPU/Legacy 引擎始终关闭 GPU"),
-            cfg.crisp_asr_use_gpu, self.setting_group,
+            cfg.crisp_asr_use_gpu, self.advanced_expand_card,
         )
         self.flavor_card = KeyedComboSettingCard(
             cfg.crisp_asr_engine_flavor, self.tr("运算引擎版本"),
             self.tr("CUDA 包自带运行库；GPU 包也需要 AVX2 CPU。Vulkan 需 1.2 驱动及 16 位存储支持"),
-            ENGINE_FLAVORS, self.setting_group,
+            ENGINE_FLAVORS, self.advanced_expand_card,
         )
         self.alignment_card = KeyedComboSettingCard(
             cfg.crisp_asr_alignment_mode, self.tr("时间戳对齐"),
             self.tr("默认不改变引擎行为；补充模式仅适用于支持 CTC 对齐的后端，强制模式重新对齐"),
-            ALIGNMENT_MODES, self.setting_group,
+            ALIGNMENT_MODES, self.advanced_expand_card,
         )
         self.aligner_card = KeyedComboSettingCard(
             cfg.crisp_asr_aligner, self.tr("对齐模型"),
             self.tr("首次使用会额外下载；单语模型须指定匹配源语言，Qwen3 对前置静音较敏感"),
-            {key: value["label"] for key, value in ALIGNERS.items()}, self.setting_group,
+            {key: value["label"] for key, value in ALIGNERS.items()}, self.advanced_expand_card,
         )
         self.word_card = SwitchSettingCard(
             FIF.CHECKBOX, self.tr("逐字时间戳输出"),
             self.tr("每词一个字幕块（中日文通常逐字）；缺少真实词级时间戳会报错，请选择合适的对齐模型"),
-            cfg.crisp_asr_word_timestamps, self.setting_group,
+            cfg.crisp_asr_word_timestamps, self.advanced_expand_card,
         )
         self.separation_card = KeyedComboSettingCard(
             cfg.crisp_asr_separation_backend, self.tr("人声分离预处理"),
             self.tr("转录前先分离人声/降噪（BGM 较多或多人重叠时推荐；MT-Sidon 需非商用授权确认）"),
-            SEPARATION_BACKENDS, self.setting_group,
+            SEPARATION_BACKENDS, self.preprocess_group,
         )
         self.transcript_mode_card = KeyedComboSettingCard(
             cfg.crisp_asr_transcript_mode, self.tr("转录风格 (Cohere 2)"),
             self.tr("仅适用于 Cohere Transcribe 2：逐字保留语气词或输出精简文本"),
-            TRANSCRIPT_MODES, self.setting_group,
+            TRANSCRIPT_MODES, self.advanced_expand_card,
         )
         self.hotwords_card = LineEditSettingCard(
             cfg.crisp_asr_hotwords, FIF.EDIT, self.tr("热词增强"),
             self.tr("逗号分隔的专有名词或人名；Qwen3/VibeVoice 作为上下文注入，其他后端用于偏置"),
-            self.tr("例如: 专有名词,人名,术语"), self.setting_group,
+            self.tr("例如: 专有名词,人名,术语"), self.advanced_expand_card,
         )
         self.hotwords_boost_card = KeyedComboSettingCard(
             cfg.crisp_asr_hotwords_boost, self.tr("热词权重"),
             self.tr("控制热词偏置强度（仅对 --hotwords 后端生效）"),
-            HOTWORDS_BOOST_OPTIONS, self.setting_group,
+            HOTWORDS_BOOST_OPTIONS, self.advanced_expand_card,
         )
         self.no_speaker_labels_card = SwitchSettingCard(
             FIF.CHECKBOX, self.tr("隐藏说话人标签"),
             self.tr("输出字幕时移除 (speaker N) 标签（保留说话人分离本身）"),
-            cfg.crisp_asr_no_speaker_labels, self.setting_group,
+            cfg.crisp_asr_no_speaker_labels, self.advanced_expand_card,
         )
         self.freq_penalty_card = KeyedComboSettingCard(
             cfg.crisp_asr_frequency_penalty, self.tr("防重复惩罚"),
             self.tr("惩罚自回归模型重复生成相同词句（长音频出现循环时可适当提高）"),
-            FREQUENCY_PENALTY_OPTIONS, self.setting_group,
+            FREQUENCY_PENALTY_OPTIONS, self.advanced_expand_card,
         )
         self.chunk_seconds_card = KeyedComboSettingCard(
             cfg.crisp_asr_chunk_seconds, self.tr("无 VAD 分块时长"),
             self.tr("关闭 VAD 时的回退分块长度（秒）"),
-            CHUNK_SECONDS_OPTIONS, self.setting_group,
+            CHUNK_SECONDS_OPTIONS, self.advanced_expand_card,
         )
 
-        # 添加卡片
-        self.setting_group.addSettingCard(self.jav_mode_card)
-        self.setting_group.addSettingCard(self.jav_preset_card)
-        self.setting_group.addSettingCard(self.jav_filter_vocalisations_card)
-        self.setting_group.addSettingCard(self.jav_style_card)
-        self.setting_group.addSettingCard(self.backend_card)
-        self.setting_group.addSettingCard(self.model_card)
-        self.setting_group.addSettingCard(self.license_card)
-        self.setting_group.addSettingCard(self.language_card)
-        self.setting_group.addSettingCard(self.lid_method_card)
-        self.setting_group.addSettingCard(self.vad_card)
-        self.setting_group.addSettingCard(self.vad_method_card)
+        # 添加卡片到分组
+        for card in (
+            self.jav_mode_card,
+            self.jav_preset_card,
+            self.jav_filter_vocalisations_card,
+            self.jav_style_card,
+        ):
+            self.jav_group.addSettingCard(card)
+
+        for card in (
+            self.backend_card,
+            self.model_card,
+            self.license_card,
+            self.language_card,
+            self.lid_method_card,
+        ):
+            self.core_group.addSettingCard(card)
+
+        for card in (
+            self.vad_card,
+            self.vad_method_card,
+            self.separation_card,
+        ):
+            self.preprocess_group.addSettingCard(card)
+
         for card in (
             self.gpu_card,
             self.flavor_card,
-            self.separation_card,
             self.transcript_mode_card,
             self.hotwords_card,
             self.hotwords_boost_card,
@@ -430,11 +456,17 @@ class CrispASRSettingWidget(QWidget):
             self.alignment_card,
             self.aligner_card,
             self.word_card,
+            self.engine_card,
         ):
-            self.setting_group.addSettingCard(card)
-        self.setting_group.addSettingCard(self.engine_card)
+            self.advanced_expand_card.addGroupWidget(card)
+        self.advanced_expand_card.setExpand(False)
+        self.advanced_group.addSettingCard(self.advanced_expand_card)
 
-        self.containerLayout.addWidget(self.setting_group)
+        self.containerLayout.setSpacing(16)
+        self.containerLayout.addWidget(self.jav_group)
+        self.containerLayout.addWidget(self.core_group)
+        self.containerLayout.addWidget(self.preprocess_group)
+        self.containerLayout.addWidget(self.advanced_group)
         self.containerLayout.addStretch(1)
 
         # 最小宽度
@@ -480,6 +512,7 @@ class CrispASRSettingWidget(QWidget):
         self.flavor_card.changed.connect(self._on_flavor_changed)
         self.separation_card.changed.connect(self._on_separation_changed)
         self.jav_mode_card.checkedChanged.connect(self._on_jav_mode_toggled)
+        self.gpu_card.checkedChanged.connect(lambda _c: signalBus.config_summary_changed.emit())
 
     def _on_backend_changed(self, backend_label: str):
         """后端切换：刷新模型列表 + 语言列表（模型列表刷新会触发 _on_model_changed，
@@ -487,11 +520,13 @@ class CrispASRSettingWidget(QWidget):
         self.model_card.set_items(model_options(backend_label), keep_saved=False)
         model_label = self.model_card.current_key()
         self._refresh_language_and_lid(backend_label, model_label, keep_saved=False)
+        signalBus.config_summary_changed.emit()
 
     def _on_model_changed(self, model_label: str):
         """模型切换：刷新语言列表（同一后端下不同模型支持的语言可能不同）"""
         backend_label = self.backend_card.current_key()
         self._refresh_language_and_lid(backend_label, model_label, keep_saved=True)
+        signalBus.config_summary_changed.emit()
 
     def _on_language_changed(self, _index: int):
         """源语言切换：刷新 LID 预处理卡片可用性（只有选中“自动检测”且
@@ -505,6 +540,7 @@ class CrispASRSettingWidget(QWidget):
         model_label = self.model_card.current_key()
         selected = self.language_card.comboBox.itemData(_index)
         self._update_lid_card_enabled(backend_label, model_label, selected_language=selected)
+        signalBus.config_summary_changed.emit()
 
     def _language_members_for(self, backend_label: str, model_label: str):
         """根据后端标签 + 模型标签，解析出应展示的 TranscribeLanguageEnum 子集。
@@ -527,6 +563,7 @@ class CrispASRSettingWidget(QWidget):
         except ValueError:
             self.license_card.setContent(ui_text("模型选择已失效，请重新选择；不会自动改用其他模型"))
             self.license_card.setEnabled(False)
+            self.license_card.setVisible(True)
             return
         license = model_license(backend, model)
         sep_backend = cfg.crisp_asr_separation_backend.value or "none"
@@ -540,7 +577,9 @@ class CrispASRSettingWidget(QWidget):
             " | ".join(notices) if notices else self.tr("此模型没有额外的应用内授权确认；仍须遵守模型条款")
         )
         self.license_card.setEnabled(bool(notices))
+        self.license_card.setVisible(bool(notices))
         self.transcript_mode_card.setEnabled(backend == "cohere_v2")
+        self._update_backend_capabilities(backend, model)
         members = self._language_members_for(backend_label, model_label)
         auto_label = (
             self.tr(_AUTO_LID_PRE_STEP_LABEL)
@@ -549,6 +588,26 @@ class CrispASRSettingWidget(QWidget):
         )
         self.language_card.set_items(members, keep_saved=keep_saved, auto_label=auto_label)
         self._update_lid_card_enabled(backend_label, model_label)
+
+    def _update_backend_capabilities(self, backend: str, _model: str):
+        """按所选后端禁用实际不会生效的选项，并给出明确说明。"""
+        is_moss_ja_nsfw = backend == "moss-ja-nsfw"
+        if is_moss_ja_nsfw:
+            self.vad_card.setEnabled(False)
+            self.vad_card.setContent(
+                self.tr("当前模型（MOSS-JA-NSFW）内置 RMS 能量停顿分块，无需开启 VAD")
+            )
+            self.vad_method_card.setEnabled(False)
+            self.chunk_seconds_card.setEnabled(False)
+            self.freq_penalty_card.setEnabled(False)
+            self.hotwords_boost_card.setEnabled(False)
+        else:
+            self.vad_card.setEnabled(True)
+            self.vad_card.setContent(self._default_vad_desc)
+            self.vad_method_card.setEnabled(bool(cfg.crisp_asr_use_vad.value))
+            self.chunk_seconds_card.setEnabled(True)
+            self.freq_penalty_card.setEnabled(True)
+            self.hotwords_boost_card.setEnabled(True)
 
     def _update_lid_card_enabled(
         self, backend_label: str, model_label: str, selected_language=None
@@ -570,7 +629,7 @@ class CrispASRSettingWidget(QWidget):
 
     def _on_vad_toggled(self, checked: bool):
         """VAD 开关联动 VAD 方法卡片可用性"""
-        self.vad_method_card.setEnabled(checked)
+        self.vad_method_card.setEnabled(bool(checked) and self.vad_card.isEnabled())
 
     def _confirm_license(self):
         config = TranscribeConfig(
@@ -599,6 +658,7 @@ class CrispASRSettingWidget(QWidget):
         self.aligner_card.setEnabled(
             (not checked) and cfg.crisp_asr_alignment_mode.value in ("fallback", "force")
         )
+        signalBus.config_summary_changed.emit()
 
     @staticmethod
     def _select_combo_data(combo, value):
@@ -638,6 +698,12 @@ class CrispASRSettingWidget(QWidget):
         self._select_combo_data(self.freq_penalty_card.comboBox, "0.2")
         self._on_vad_toggled(True)
         self._on_jav_mode_toggled(True)
+        self._refresh_language_and_lid(
+            "moss-diarize",
+            "moss-ja-nsfw::MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf",
+            keep_saved=True,
+        )
+        signalBus.config_summary_changed.emit()
 
         parent_win = self.window()
         if parent_win is not None and parent_win.isVisible():

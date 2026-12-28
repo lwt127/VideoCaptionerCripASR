@@ -16,6 +16,8 @@ class SignalBus(QObject):
     soft_subtitle_changed = pyqtSignal(bool)
     # 视频合成信号
     need_video_changed = pyqtSignal(bool)
+    # 配置摘要变化信号（用于首页摘要条实时刷新）
+    config_summary_changed = pyqtSignal()
 
     # 新增视频控制相关信号
     video_play = pyqtSignal()  # 播放信号

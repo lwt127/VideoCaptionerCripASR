@@ -38,6 +38,8 @@ SUBTITLE_STYLE_DIR = current_dir / "resource" / "subtitle_style"
 
 class VideoSynthesisInterface(QWidget):
     finished = pyqtSignal()
+    progress_updated = pyqtSignal(int, str)
+    error_occurred = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -303,6 +305,7 @@ class VideoSynthesisInterface(QWidget):
     def on_video_synthesis_finished(self, task):
         self.synthesize_button.setEnabled(True)
         self.open_video_folder()
+        self.finished.emit()
         InfoBar.success(
             self.tr("成功"),
             self.tr("视频合成已完成"),
@@ -314,10 +317,12 @@ class VideoSynthesisInterface(QWidget):
     def on_video_synthesis_progress(self, progress, message):
         self.progress_bar.setValue(progress)
         self.status_label.setText(message)
+        self.progress_updated.emit(int(progress), str(message))
 
     def on_video_synthesis_error(self, error):
         self.synthesize_button.setEnabled(True)
         self.progress_bar.error()
+        self.error_occurred.emit(str(error))
         InfoBar.error(
             self.tr("错误"),
             str(error),

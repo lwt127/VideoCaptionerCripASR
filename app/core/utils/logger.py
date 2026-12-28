@@ -1,4 +1,5 @@
 import logging
+from logging.handlers import RotatingFileHandler
 import threading
 from pathlib import Path
 
@@ -33,6 +34,26 @@ _handlers_lock = threading.Lock()
 _handlers_configured = False
 
 
+class _SafeRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that tolerates Windows sharing violations during rollover.
+
+    If another process (for example, a running GUI instance) currently holds
+    `app.log` open, `os.rename` raises PermissionError [WinError 32]. Skip the
+    rollover quietly for this write and keep appending so logging never spams
+    tracebacks to stderr.
+    """
+
+    def doRollover(self):
+        try:
+            super().doRollover()
+        except OSError:
+            if self.stream is None or self.stream.closed:
+                try:
+                    self.stream = self._open()
+                except OSError:
+                    pass
+
+
 def _configure_root_handlers(
     level: int,
     info_fmt: str,
@@ -60,12 +81,13 @@ def _configure_root_handlers(
 
         if log_file:
             Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-            # 只使用单个 app.log（不产生 app.log.1 等轮转备份），且不限制大小。
-            # mode="a"：追加写入，跨会话保留全部历史日志，文件大小不受限制；
-            # 单一处理器实例 => 只有一个文件句柄，不存在并发轮转争用导致的编码损坏。
-            file_handler = logging.FileHandler(
+            # 单一共享 RotatingFileHandler（10MB x 3 份备份），避免单个 app.log
+            # 无限膨胀到数百 MB，同时因为进程内只有唯一句柄，不存在并发轮转争用。
+            file_handler = _SafeRotatingFileHandler(
                 log_file,
                 mode="a",
+                maxBytes=10 * 1024 * 1024,
+                backupCount=3,
                 encoding="utf-8",
                 delay=True,
             )

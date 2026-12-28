@@ -16,9 +16,13 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QDesktopServices, QColor, QFont
 from PyQt5.QtCore import QUrl
 from qfluentwidgets import (
+    CaptionLabel,
+    CheckBox,
     ComboBox,
+    MessageBox,
     PushButton,
     TableWidget,
+    TransparentToolButton,
     ProgressBar,
     InfoBar,
     InfoBarPosition,
@@ -31,6 +35,7 @@ from qfluentwidgets import (
 import os
 
 from app.common.config import cfg
+from app.common.signal_bus import signalBus
 from app.components.crisp_asr_license_dialog import ensure_crispasr_license
 from app.core.task_factory import TaskFactory
 
@@ -43,6 +48,7 @@ from app.core.entities import (
     SupportedAudioFormats,
     SupportedVideoFormats,
     SupportedSubtitleFormats,
+    TranscribeModelEnum,
 )
 from app.core.entities import BatchTaskType, BatchTaskStatus
 
@@ -79,7 +85,16 @@ class BatchProcessInterface(QWidget):
         # 控制按钮
         self.add_file_btn = PushButton(self.tr("添加文件"), icon=FIF.ADD)
         self.start_all_btn = PushButton(self.tr("开始处理"), icon=FIF.PLAY)
+        self.retry_failed_btn = PushButton(self.tr("重试失败"), icon=FIF.SYNC)
+        self.retry_failed_btn.setEnabled(False)
         self.clear_btn = PushButton(self.tr("清空列表"), icon=FIF.DELETE)
+
+        # GPU 转录串行保护
+        self.gpu_serialize_check = CheckBox(self.tr("GPU 转录串行"))
+        self.gpu_serialize_check.setChecked(True)
+        self.gpu_serialize_check.setToolTip(
+            self.tr("开启后本地 GPU 转录一次只跑 1 个（避免爆显存），翻译/字幕步骤仍会并行")
+        )
 
         # 并行任务数量
         self.concurrent_label = BodyLabel(self.tr("并行数"))
@@ -89,29 +104,40 @@ class BatchProcessInterface(QWidget):
         self.concurrent_spin.setToolTip(
             self.tr("同时处理的任务数。GPU 显存充足时可调高以提升吞吐。")
         )
-        self.concurrent_spin.setMinimumWidth(120)
+        self.concurrent_spin.setMinimumWidth(110)
 
         # 添加到顶部布局
         top_layout.addWidget(self.task_type_combo)
         top_layout.addWidget(self.add_file_btn)
+        top_layout.addWidget(self.retry_failed_btn)
         top_layout.addWidget(self.clear_btn)
 
         top_layout.addStretch()
+        top_layout.addWidget(self.gpu_serialize_check)
         top_layout.addWidget(self.concurrent_label)
         top_layout.addWidget(self.concurrent_spin)
         top_layout.addWidget(self.start_all_btn)
 
-        # 创建任务表格
+        # GPU 并发警告提示
+        self.gpu_warning_label = CaptionLabel("", self)
+        self.gpu_warning_label.setStyleSheet("color: #D97706; font-size: 12px; padding-left: 2px;")
+        self.gpu_warning_label.hide()
+
+        # 创建任务表格（保留前 3 列索引以兼容既有逻辑与测试）
         self.task_table = TableWidget()
-        self.task_table.setColumnCount(3)
-        self.task_table.setHorizontalHeaderLabels([self.tr("文件名称"), self.tr("进度"), self.tr("状态")])
+        self.task_table.setColumnCount(4)
+        self.task_table.setHorizontalHeaderLabels(
+            [self.tr("文件名称"), self.tr("进度"), self.tr("状态"), self.tr("操作")]
+        )
 
         # 设置表格样式
         self.task_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.task_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
         self.task_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-        self.task_table.setColumnWidth(1, 250)  # 进度条列宽
+        self.task_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
+        self.task_table.setColumnWidth(1, 230)  # 进度条列宽
         self.task_table.setColumnWidth(2, 160)  # 状态列宽
+        self.task_table.setColumnWidth(3, 96)  # 操作列宽
 
         # 设置行高
         self.task_table.verticalHeader().setDefaultSectionSize(40)  # 设置默认行高
@@ -136,14 +162,22 @@ class BatchProcessInterface(QWidget):
 
         # 添加到主布局
         main_layout.addLayout(top_layout)
+        main_layout.addWidget(self.gpu_warning_label)
         main_layout.addWidget(self.task_table)
 
         # 连接信号
         self.add_file_btn.clicked.connect(self.on_add_file_clicked)
         self.start_all_btn.clicked.connect(self.start_all_tasks)
+        self.retry_failed_btn.clicked.connect(self.retry_failed_tasks)
         self.clear_btn.clicked.connect(self.clear_tasks)
         self.task_type_combo.currentTextChanged.connect(self.on_task_type_changed)
         self.concurrent_spin.valueChanged.connect(self.on_concurrent_changed)
+        self.gpu_serialize_check.stateChanged.connect(self._on_gpu_serialize_changed)
+        signalBus.config_summary_changed.connect(self._update_gpu_warning)
+        signalBus.transcription_model_changed.connect(
+            lambda _m: self._update_gpu_warning()
+        )
+        self._update_gpu_warning()
 
     def setup_connections(self):
         # 批处理线程信号连接
@@ -338,6 +372,84 @@ class BatchProcessInterface(QWidget):
         status.setFont(font)
         self.task_table.setItem(row, 2, status)
 
+        # 操作列（重试 + 打开输出文件夹）
+        actions_widget = QWidget(self.task_table)
+        actions_layout = QHBoxLayout(actions_widget)
+        actions_layout.setContentsMargins(4, 2, 4, 2)
+        actions_layout.setSpacing(4)
+        actions_layout.setAlignment(Qt.AlignCenter)
+
+        retry_btn = TransparentToolButton(FIF.SYNC, actions_widget)
+        retry_btn.setFixedSize(28, 28)
+        retry_btn.setToolTip(self.tr("重启"))
+        retry_btn.setEnabled(False)
+        retry_btn.clicked.connect(lambda _checked=False, fp=file_path: self.restart_task(fp))
+
+        folder_btn = TransparentToolButton(FIF.FOLDER, actions_widget)
+        folder_btn.setFixedSize(28, 28)
+        folder_btn.setToolTip(self.tr("打开输出文件夹"))
+        folder_btn.clicked.connect(lambda _checked=False, fp=file_path: self.open_output_folder(fp))
+
+        actions_layout.addWidget(retry_btn)
+        actions_layout.addWidget(folder_btn)
+        self.task_table.setCellWidget(row, 3, actions_widget)
+        self._update_retry_failed_button()
+
+    def _set_row_retry_enabled(self, row: int, enabled: bool):
+        widget = self.task_table.cellWidget(row, 3)
+        if widget is None:
+            return
+        btns = widget.findChildren(TransparentToolButton)
+        if btns:
+            btns[0].setEnabled(bool(enabled))
+
+    def _update_retry_failed_button(self):
+        has_failed = any(
+            self._is_row_status(r, BatchTaskStatus.FAILED)
+            for r in range(self.task_table.rowCount())
+        )
+        self.retry_failed_btn.setEnabled(has_failed)
+
+    def _uses_local_gpu_asr(self) -> bool:
+        try:
+            task_type = self._current_task_type()
+        except Exception:
+            task_type = BatchTaskType.FULL_PROCESS
+        if task_type == BatchTaskType.SUBTITLE:
+            return False
+        if cfg.transcribe_model.value == TranscribeModelEnum.CRISP_ASR:
+            return bool(cfg.crisp_asr_use_gpu.value)
+        if cfg.transcribe_model.value == TranscribeModelEnum.FASTER_WHISPER:
+            return str(cfg.faster_whisper_device.value or "").lower() == "cuda"
+        return False
+
+    def _update_gpu_warning(self):
+        if (
+            self.concurrent_spin.value() > 1
+            and not self.gpu_serialize_check.isChecked()
+            and self._uses_local_gpu_asr()
+        ):
+            self.gpu_warning_label.setText(
+                self.tr("⚠ 当前并发数 > 1 且未开启 GPU 转录串行，多条本地 GPU 模型同时运行可能导致显存不足 (OOM)。")
+            )
+            self.gpu_warning_label.show()
+        else:
+            self.gpu_warning_label.hide()
+
+    def _on_gpu_serialize_changed(self, _state: int):
+        enabled = self.gpu_serialize_check.isChecked()
+        self.batch_thread.set_serialize_gpu_asr(enabled)
+        self._update_gpu_warning()
+
+    def _show_error_dialog(self, file_path: str, error_text: str):
+        w = MessageBox(
+            self.tr("错误详情"),
+            f"{os.path.basename(file_path)}\n\n{error_text}",
+            self.window() or self,
+        )
+        w.cancelButton.hide()
+        w.exec_()
+
     def show_context_menu(self, pos):
         row = self.task_table.rowAt(pos.y())
         if row < 0:
@@ -371,6 +483,15 @@ class BatchProcessInterface(QWidget):
         menu.addAction(cancel_action)
 
         menu.addSeparator()
+        if not use_selected_rows and self._is_row_status(row, BatchTaskStatus.FAILED):
+            full_err = self.task_table.item(row, 2).data(Qt.UserRole + 1) or self.task_table.item(row, 2).toolTip()
+            if full_err:
+                error_detail_action = Action(FIF.INFO, self.tr("查看错误详情"))
+                error_detail_action.triggered.connect(
+                    lambda: self._show_error_dialog(file_path, str(full_err))
+                )
+                menu.addAction(error_detail_action)
+
         open_folder_action = Action(FIF.FOLDER, self.tr("打开输出文件夹"))
         if use_selected_rows:
             open_folder_action.triggered.connect(self.open_selected_output_folders)
@@ -429,8 +550,12 @@ class BatchProcessInterface(QWidget):
             if self.task_table.item(row, 0).toolTip() == file_path:
                 status_item = self.task_table.item(row, 2)
                 self._set_task_status_item(status_item, BatchTaskStatus.FAILED)
+                status_item.setForeground(QColor("#E81123"))
+                status_item.setData(Qt.UserRole + 1, error)
                 status_item.setToolTip(error)
+                self._set_row_retry_enabled(row, True)
                 break
+        self._update_retry_failed_button()
 
     def on_task_completed(self, file_path: str):
         for row in range(self.task_table.rowCount()):
@@ -438,7 +563,19 @@ class BatchProcessInterface(QWidget):
                 status_item = self.task_table.item(row, 2)
                 self._set_task_status_item(status_item, BatchTaskStatus.COMPLETED)
                 status_item.setForeground(QColor("#13A10E"))
+                self._set_row_retry_enabled(row, True)
                 break
+        self._update_retry_failed_button()
+
+    def retry_failed_tasks(self):
+        failed_paths = [
+            self.task_table.item(row, 0).toolTip()
+            for row in range(self.task_table.rowCount())
+            if self._is_row_status(row, BatchTaskStatus.FAILED)
+        ]
+        if not failed_paths:
+            return
+        self._submit_tasks(failed_paths, restart=True)
 
     def start_all_tasks(self):
         # 检查是否有任务
@@ -595,11 +732,14 @@ class BatchProcessInterface(QWidget):
                         self.task_table.cellWidget(row, 1).setValue(0)
                         item = self.task_table.item(row, 2)
                         item.setData(Qt.UserRole, BatchTaskStatus.WAITING)
+                        item.setData(Qt.UserRole + 1, "")
                         item.setText(self.tr(str(BatchTaskStatus.WAITING)))
                         item.setToolTip("")
                         item.setForeground(Qt.gray)
+                        self._set_row_retry_enabled(row, False)
                         break
             self.batch_thread.add_task(task)
+        self._update_retry_failed_button()
         if tasks:
             InfoBar.success(
                 title=self.tr("开始处理"),
@@ -621,15 +761,18 @@ class BatchProcessInterface(QWidget):
     def clear_tasks(self):
         self.batch_thread.stop_all()
         self.task_table.setRowCount(0)
+        self._update_retry_failed_button()
 
     def on_concurrent_changed(self, value: int):
         """更新并行任务数量并持久化到配置。"""
         cfg.set(cfg.batch_concurrent_tasks, int(value))
         self.batch_thread.set_max_concurrent_tasks(int(value))
+        self._update_gpu_warning()
 
     def on_task_type_changed(self, task_type):
         # 清空当前任务列表
         self.clear_tasks()
+        self._update_gpu_warning()
 
     def closeEvent(self, event):
         self.batch_thread.stop_all()

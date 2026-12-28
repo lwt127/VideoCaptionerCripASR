@@ -246,12 +246,16 @@ class VideoInfoCard(CardWidget):
         """更新转录进度"""
         self.start_button.setText(message)
         self.progress_ring.setValue(value)
+        if self.transcription_interface:
+            self.transcription_interface.progress_updated.emit(int(value), str(message))
 
     def on_transcript_error(self, error):
         """处理转录错误"""
         self.start_button.setEnabled(True)
         self.start_button.setText(self.tr("重新转录"))
-        self.start_button.setEnabled(True)
+        if self.transcription_interface:
+            self.transcription_interface.is_processing = False
+            self.transcription_interface.error_occurred.emit(str(error))
         InfoBar.error(
             self.tr("转录失败"),
             self.tr(error),
@@ -285,6 +289,8 @@ class TranscriptionInterface(QWidget):
     """转录界面类,用于显示视频信息和转录进度"""
 
     finished = pyqtSignal(str, str)
+    progress_updated = pyqtSignal(int, str)
+    error_occurred = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)

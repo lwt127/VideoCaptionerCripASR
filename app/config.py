@@ -7,10 +7,10 @@ YEAR = 2026
 APP_NAME = "VideoCaptioner"
 AUTHOR = "Weifeng"
 
-HELP_URL = "https://github.com/WEIFENG2333/VideoCaptioner"
-GITHUB_REPO_URL = "https://github.com/WEIFENG2333/VideoCaptioner"
-RELEASE_URL = "https://github.com/WEIFENG2333/VideoCaptioner/releases/latest"
-FEEDBACK_URL = "https://github.com/WEIFENG2333/VideoCaptioner/issues"
+HELP_URL = "https://github.com/lwt127/VideoCaptionerCripASR"
+GITHUB_REPO_URL = "https://github.com/lwt127/VideoCaptionerCripASR"
+RELEASE_URL = "https://github.com/lwt127/VideoCaptionerCripASR/releases"
+FEEDBACK_URL = "https://github.com/lwt127/VideoCaptionerCripASR/issues"
 
 # 路径
 ROOT_PATH = Path(__file__).parent

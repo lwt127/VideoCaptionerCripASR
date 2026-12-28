@@ -1,22 +1,19 @@
 import os
 
 import psutil
-from PyQt5.QtCore import QSize, QThread, QUrl
+from PyQt5.QtCore import QSize, QUrl
 from PyQt5.QtGui import QDesktopServices, QIcon
 from PyQt5.QtWidgets import QApplication
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import (
     FluentWindow,
     MessageBox,
-    NavigationAvatarWidget,
     NavigationItemPosition,
     SplashScreen,
 )
 
 from app.common.config import cfg
-from app.components.DonateDialog import DonateDialog
 from app.config import ASSETS_PATH, GITHUB_REPO_URL
-from app.thread.version_manager_thread import VersionManager
 from app.view.batch_process_interface import BatchProcessInterface
 from app.view.home_interface import HomeInterface
 from app.view.setting_interface import SettingInterface
@@ -37,16 +34,10 @@ class MainWindow(FluentWindow):
         self.subtitleStyleInterface = SubtitleStyleInterface(self)
         self.batchProcessInterface = BatchProcessInterface(self)
 
-        # 初始化版本管理器
-        self.versionManager = VersionManager()
-        self.versionManager.newVersionAvailable.connect(self.onNewVersion)
-        self.versionManager.announcementAvailable.connect(self.onAnnouncement)
-
-        # 创建版本检查线程
-        self.versionThread = QThread()
-        self.versionManager.moveToThread(self.versionThread)
-        self.versionThread.started.connect(self.versionManager.performCheck)
-        self.versionThread.start()
+        # 首页摘要条快捷跳转到指定设置分页
+        self.homeInterface.task_creation_interface.open_settings_requested.connect(
+            self.open_settings_tab
+        )
 
         # 初始化导航界面
         self.initNavigation()
@@ -56,6 +47,10 @@ class MainWindow(FluentWindow):
         import atexit
 
         atexit.register(self.stop)
+
+    def open_settings_tab(self, tab_key: str):
+        self.switchTo(self.settingInterface)
+        self.settingInterface.switch_to_tab(tab_key)
 
     def initNavigation(self):
         """初始化导航栏"""
@@ -114,22 +109,8 @@ class MainWindow(FluentWindow):
         QApplication.processEvents()
 
     def onGithubDialog(self):
-        """打开GitHub"""
-        w = MessageBox(
-            self.tr("GitHub信息"),
-            self.tr(
-                "VideoCaptioner 由本人在课余时间独立开发完成，目前托管在GitHub上，欢迎Star和Fork。项目诚然还有很多地方需要完善，遇到软件的问题或者BUG欢迎提交Issue。\n\n https://github.com/WEIFENG2333/VideoCaptioner"
-            ),
-            self,
-        )
-        w.yesButton.setText(self.tr("打开 GitHub"))
-        w.cancelButton.setText(self.tr("支持作者"))
-        if w.exec():
-            QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL))
-        else:
-            # 点击"支持作者"按钮时打开捐赠对话框
-            donate_dialog = DonateDialog(self)
-            donate_dialog.exec_()
+        """打开当前 Fork GitHub 仓库"""
+        QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL))
 
     def onNewVersion(self, version, force_update, update_info, download_url):
         """新版本提示"""

@@ -2,7 +2,7 @@ import webbrowser
 
 from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
-from PyQt5.QtWidgets import QFileDialog, QLabel, QWidget
+from PyQt5.QtWidgets import QFileDialog, QLabel, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import ComboBoxSettingCard, CustomColorSettingCard, ExpandLayout
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import (
@@ -10,6 +10,7 @@ from qfluentwidgets import (
     InfoBar,
     MessageBox,
     OptionsSettingCard,
+    Pivot,
     PrimaryPushSettingCard,
     PushSettingCard,
     RangeSettingCard,
@@ -37,15 +38,18 @@ from app.thread.version_manager_thread import VersionManager
 from app.components.MySettingCard import ComboBoxSettingCard as MyComboBoxSettingCard
 
 
-class SettingInterface(ScrollArea):
-    """设置界面"""
+class SettingInterface(QWidget):
+    """设置界面（分页式布局）"""
 
     def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.setWindowTitle(self.tr("设置"))
-        self.scrollWidget = QWidget()
-        self.expandLayout = ExpandLayout(self.scrollWidget)
+        self.scrollWidget = QWidget(self)
         self.settingLabel = QLabel(self.tr("设置"), self)
+        self.pivot = Pivot(self)
+        self.stackedWidget = QStackedWidget(self)
+        self._tab_scrolls = {}
+        self._tab_layouts = {}
 
         # 初始化所有设置组
         self.__initGroups()
@@ -307,14 +311,12 @@ class SettingInterface(ScrollArea):
                 "default_base": "",
                 "default_models": [
                     "auto",
-                    "gemini-3.8-flash-high",
-                    "gemini-3.8-flash-medium",
-                    "gemini-3.8-flash-low",
-                    "gemini-3.7-flash-high",
-                    "gemini-3.1-pro-high",
-                    "claude-sonnet-4-6",
-                    "claude-opus-4-6-thinking",
-                    "gpt-oss-120b-medium",
+                    "gemini-helium-medium",
+                    "gemini-helium-high",
+                    "gemini-helium-low",
+                    "gemini-4-neon-high",
+                    "gemini-4-hydrogen-medium",
+                    "gemini-4-carbon-high",
                 ],
             },
             LLMServiceEnum.SILICON_CLOUD: {
@@ -548,25 +550,47 @@ class SettingInterface(ScrollArea):
             self.translatorServiceCard.comboBox.currentText()
         )
 
-    def __initWidget(self):
-        self.resize(1000, 800)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setViewportMargins(0, 80, 0, 20)
-        self.setWidget(self.scrollWidget)
-        self.setWidgetResizable(True)
-        self.setObjectName("settingInterface")
-
-        # 初始化样式表
-        self.scrollWidget.setObjectName("scrollWidget")
-        self.settingLabel.setObjectName("settingLabel")
-
-        # 初始化翻译服务配置卡片的显示状态
-        self.__onTranslatorServiceChanged(
-            self.translatorServiceCard.comboBox.currentText()
+    def _create_tab(self, route_key: str, label: str, groups: list):
+        scroll = ScrollArea(self.stackedWidget)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: none; background-color: transparent; }")
+        container = QWidget(scroll)
+        container.setObjectName(f"settingTab_{route_key}")
+        container.setStyleSheet("background-color: transparent;")
+        layout = QVBoxLayout(container)
+        layout.setSpacing(24)
+        layout.setContentsMargins(0, 8, 12, 24)
+        for group in groups:
+            group.setParent(container)
+            layout.addWidget(group)
+        layout.addStretch(1)
+        scroll.setWidget(container)
+        self.stackedWidget.addWidget(scroll)
+        self._tab_scrolls[route_key] = scroll
+        self._tab_layouts[route_key] = layout
+        self.pivot.addItem(
+            routeKey=route_key,
+            text=label,
+            onClick=lambda _checked=False, k=route_key: self.switch_to_tab(k),
         )
 
+    def switch_to_tab(self, route_key: str):
+        scroll = self._tab_scrolls.get(route_key)
+        if scroll is None:
+            return
+        self.stackedWidget.setCurrentWidget(scroll)
+        self.pivot.setCurrentItem(route_key)
+
+    def __initWidget(self):
+        self.resize(1000, 800)
+        self.setObjectName("settingInterface")
+        self.scrollWidget.setObjectName("scrollWidget")
+        self.scrollWidget.hide()
+        self.settingLabel.setObjectName("settingLabel")
+
         self.setStyleSheet(
-            """        
+            """
             SettingInterface, #scrollWidget {
                 background-color: transparent;
             }
@@ -575,17 +599,14 @@ class SettingInterface(ScrollArea):
                 background-color: transparent;
             }
             QLabel#settingLabel {
-                font: 33px 'Microsoft YaHei';
+                font: 28px 'Microsoft YaHei';
                 background-color: transparent;
-                color: white;
             }
         """
         )
 
     def __initLayout(self):
         """初始化布局"""
-        self.settingLabel.move(36, 30)
-
         # 添加转录配置卡片
         self.transcribeGroup.addSettingCard(self.transcribeModelCard)
 
@@ -598,17 +619,38 @@ class SettingInterface(ScrollArea):
                 self.llmGroup.addSettingCard(card)
         self.llmGroup.addSettingCard(self.checkLLMConnectionCard)
 
-        # 将所有组添加到布局
-        self.expandLayout.setSpacing(28)
-        self.expandLayout.setContentsMargins(36, 10, 36, 0)
-        self.expandLayout.addWidget(self.transcribeGroup)
-        self.expandLayout.addWidget(self.llmGroup)
-        self.expandLayout.addWidget(self.translate_serviceGroup)
-        self.expandLayout.addWidget(self.translateGroup)
-        self.expandLayout.addWidget(self.subtitleGroup)
-        self.expandLayout.addWidget(self.saveGroup)
-        self.expandLayout.addWidget(self.personalGroup)
-        self.expandLayout.addWidget(self.aboutGroup)
+        # 构建 4 个分页
+        self._create_tab("transcribe", self.tr("转录"), [self.transcribeGroup])
+        self._create_tab(
+            "llm_translate",
+            self.tr("LLM 与翻译"),
+            [self.llmGroup, self.translate_serviceGroup, self.translateGroup],
+        )
+        self._create_tab(
+            "output",
+            self.tr("字幕与保存"),
+            [self.subtitleGroup, self.saveGroup],
+        )
+        self._create_tab(
+            "general",
+            self.tr("外观与关于"),
+            [self.personalGroup, self.aboutGroup],
+        )
+        self.expandLayout = self._tab_layouts["llm_translate"]
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(36, 24, 24, 16)
+        root_layout.setSpacing(12)
+        root_layout.addWidget(self.settingLabel)
+        root_layout.addWidget(self.pivot)
+        root_layout.addWidget(self.stackedWidget, 1)
+
+        # 初始化显示状态
+        self.__onLLMServiceChanged(self.llmServiceCard.comboBox.currentText())
+        self.__onTranslatorServiceChanged(
+            self.translatorServiceCard.comboBox.currentText()
+        )
+        self.switch_to_tab("transcribe")
 
     def __connectSignalToSlot(self):
         """连接信号与槽"""
@@ -652,9 +694,18 @@ class SettingInterface(ScrollArea):
 
         # 全局 signalBus
         self.transcribeModelCard.comboBox.currentIndexChanged.connect(
-            lambda idx: signalBus.transcription_model_changed.emit(
-                self.transcribeModelCard.comboBox.itemData(idx).value
+            lambda idx: (
+                signalBus.transcription_model_changed.emit(
+                    self.transcribeModelCard.comboBox.itemData(idx).value
+                ),
+                signalBus.config_summary_changed.emit(),
             )
+        )
+        self.llmServiceCard.comboBox.currentIndexChanged.connect(
+            lambda _idx: signalBus.config_summary_changed.emit()
+        )
+        self.translatorServiceCard.comboBox.currentIndexChanged.connect(
+            lambda _idx: signalBus.config_summary_changed.emit()
         )
         self.subtitleCorrectCard.checkedChanged.connect(
             signalBus.subtitle_optimization_changed
@@ -663,8 +714,11 @@ class SettingInterface(ScrollArea):
             signalBus.subtitle_translation_changed
         )
         self.targetLanguageCard.comboBox.currentIndexChanged.connect(
-            lambda idx: signalBus.target_language_changed.emit(
-                self.targetLanguageCard.comboBox.itemData(idx).value
+            lambda idx: (
+                signalBus.target_language_changed.emit(
+                    self.targetLanguageCard.comboBox.itemData(idx).value
+                ),
+                signalBus.config_summary_changed.emit(),
             )
         )
         self.softSubtitleCard.checkedChanged.connect(signalBus.soft_subtitle_changed)
@@ -851,7 +905,9 @@ class SettingInterface(ScrollArea):
 
         # 更新布局
         self.llmGroup.adjustSize()
-        self.expandLayout.update()
+        if hasattr(self, "expandLayout"):
+            self.expandLayout.update()
+        signalBus.config_summary_changed.emit()
 
     def __onTranslatorServiceChanged(self, service=None):
         openai_cards = [
@@ -885,7 +941,9 @@ class SettingInterface(ScrollArea):
 
         # 更新布局
         self.translate_serviceGroup.adjustSize()
-        self.expandLayout.update()
+        if hasattr(self, "expandLayout"):
+            self.expandLayout.update()
+        signalBus.config_summary_changed.emit()
 
 
 class LLMConnectionThread(QThread):
